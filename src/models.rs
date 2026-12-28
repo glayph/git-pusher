@@ -1,0 +1,217 @@
+use chrono::{DateTime, Local};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ThemeMode {
+    FrostedDark,
+    FrostedLight,
+}
+
+impl Default for ThemeMode {
+    fn default() -> Self {
+        Self::FrostedDark
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PushMode {
+    DirectPush,
+    NewBranchWithPr,
+    ForceWithLease,
+    ForcePush,
+}
+
+impl PushMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::DirectPush => "Direct Push",
+            Self::NewBranchWithPr => "New Branch + PR",
+            Self::ForceWithLease => "Force (--force-with-lease)",
+            Self::ForcePush => "Force Push (--force)",
+        }
+    }
+}
+
+impl Default for PushMode {
+    fn default() -> Self {
+        Self::DirectPush
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountProfile {
+    pub id: String,
+    pub label: String,
+    pub username: String,
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushProfile {
+    pub name: String,
+    pub remote: String,
+    pub target_branch: String,
+    pub push_mode: PushMode,
+    pub auto_create_pr: bool,
+    pub create_tag: bool,
+    pub ignore_patterns: Vec<String>,
+}
+
+impl Default for PushProfile {
+    fn default() -> Self {
+        Self {
+            name: "Default Main Push".to_string(),
+            remote: "origin".to_string(),
+            target_branch: "main".to_string(),
+            push_mode: PushMode::DirectPush,
+            auto_create_pr: false,
+            create_tag: false,
+            ignore_patterns: vec![
+                ".env".to_string(),
+                "node_modules/".to_string(),
+                "target/".to_string(),
+                "dist/".to_string(),
+                ".DS_Store".to_string(),
+            ],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub version: u32,
+    pub theme: ThemeMode,
+    pub default_account_id: Option<String>,
+    pub accounts: Vec<AccountProfile>,
+    pub default_author_name: String,
+    pub default_author_email: String,
+    pub default_branch: String,
+    pub flatten_zip_root: bool,
+    pub scan_secrets_before_push: bool,
+    pub frosted_opacity: u8,
+    pub active_profile_index: usize,
+    pub profiles: Vec<PushProfile>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            theme: ThemeMode::FrostedDark,
+            default_account_id: None,
+            accounts: Vec::new(),
+            default_author_name: String::new(),
+            default_author_email: String::new(),
+            default_branch: "main".to_string(),
+            flatten_zip_root: true,
+            scan_secrets_before_push: true,
+            frosted_opacity: 215,
+            active_profile_index: 0,
+            profiles: vec![PushProfile::default()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Untracked,
+    Ignored,
+    Unchanged,
+}
+
+impl FileStatus {
+    pub fn badge(&self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+            Self::Untracked => "U",
+            Self::Ignored => "I",
+            Self::Unchanged => "·",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FileEntry {
+    pub rel_path: String,
+    pub abs_path: PathBuf,
+    pub size_bytes: u64,
+    pub status: FileStatus,
+    pub selected: bool,
+    pub secret_warning: Option<String>,
+    pub large_file_warning: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RepoInfo {
+    pub name: String,
+    pub full_name: String,
+    pub default_branch: String,
+    pub private: bool,
+    pub clone_url: String,
+    pub html_url: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    Info,
+    Command,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogEntry {
+    pub timestamp: DateTime<Local>,
+    pub level: LogLevel,
+    pub message: String,
+}
+
+impl LogEntry {
+    pub fn new(level: LogLevel, message: impl Into<String>) -> Self {
+        Self {
+            timestamp: Local::now(),
+            level,
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CenterTab {
+    Preview,
+    Diff,
+    RepoAdmin,
+    ReleasesAndPr,
+}
+
+#[derive(Debug)]
+pub enum WorkerEvent {
+    Log(LogEntry),
+    TokenVerified {
+        username: String,
+        scopes: Vec<String>,
+        repos: Vec<RepoInfo>,
+    },
+    TokenError(String),
+    ReposLoaded(Vec<RepoInfo>),
+    RepoCreated(RepoInfo),
+    BranchesLoaded(Vec<String>),
+    DiffLoaded {
+        path: String,
+        content: String,
+    },
+    PushCompleted {
+        summary: String,
+    },
+    PushFailed(String),
+    PrCreated(String),
+    ReleaseCreated(String),
+}
