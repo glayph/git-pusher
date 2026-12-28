@@ -141,6 +141,9 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [prepare, build]
+    # One unavailable runner (e.g. a macOS queue timeout) must not block the release:
+    # publish whatever was built. Missing packages can be added by re-running failed jobs.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all release packages
