@@ -2,8 +2,9 @@ use crate::models::{FileStatus, LogEntry, LogLevel, PushMode};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub struct PushRequest {
     pub project_dir: std::path::PathBuf,
@@ -20,54 +21,74 @@ pub struct PushRequest {
     pub selected_files: Vec<String>,
     pub tag_name: Option<String>,
     pub token: String,
+    pub account: String,
 }
 
-fn run_git(
-    dir: &Path,
-    args: &[&str],
-    log_tx: &impl Fn(LogEntry),
-    redact_token: Option<&str>,
-) -> Result<String> {
-    let mut display_cmd = format!("git {}", args.join(" "));
-    if let Some(tok) = redact_token {
-        if !tok.is_empty() {
-            display_cmd = display_cmd.replace(tok, "***");
-        }
+fn git(dir: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.current_dir(dir)
+        .args(["-c", "core.quotepath=false"])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // no console window
     }
-    log_tx(LogEntry::new(LogLevel::Command, format!("$ {display_cmd}")));
+    c
+}
 
-    let output = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .context("Git not found in PATH")?;
-
+fn run_git(dir: &Path, args: &[&str], log_tx: &impl Fn(LogEntry), token: Option<&str>) -> Result<String> {
+    log_tx(LogEntry::new(LogLevel::Command, format!("$ git {}", args.join(" "))));
+    let mut cmd = git(dir);
+    if let Some(tok) = token.filter(|t| !t.is_empty()) {
+        // The token stays in the environment: not in argv, not in .git/config.
+        cmd.args([
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.https://github.com.helper=!f() { echo username=x-access-token; echo \"password=$GP_TOKEN\"; }; f",
+        ])
+        .env("GP_TOKEN", tok);
+    }
+    let output = cmd.args(args).output().context("Git not found in PATH")?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 
     if !output.status.success() {
-        let mut err = if stderr.is_empty() { stdout } else { stderr };
-        if let Some(tok) = redact_token {
-            if !tok.is_empty() {
-                err = err.replace(tok, "***");
-            }
-        }
+        let err = if stderr.is_empty() { stdout } else { stderr };
         log_tx(LogEntry::new(LogLevel::Error, &err));
         bail!("{err}");
     }
-
     if !stdout.is_empty() {
-        let mut msg = stdout.clone();
-        if let Some(tok) = redact_token {
-            if !tok.is_empty() {
-                msg = msg.replace(tok, "***");
-            }
-        }
-        log_tx(LogEntry::new(LogLevel::Info, msg));
+        log_tx(LogEntry::new(LogLevel::Info, stdout.clone()));
     }
-
     Ok(stdout)
+}
+
+fn succeeds(dir: &Path, args: &[&str]) -> bool {
+    git(dir).args(args).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// Paths that .gitignore excludes (`git add` would fail on them).
+fn ignored_paths(dir: &Path, files: &[String]) -> std::collections::HashSet<String> {
+    let run = || -> std::io::Result<Vec<u8>> {
+        let mut child = git(dir)
+            .args(["check-ignore", "-z", "--stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("piped");
+        let input = files.join("\0") + "\0";
+        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        let out = child.wait_with_output()?;
+        let _ = writer.join();
+        Ok(out.stdout)
+    };
+    String::from_utf8_lossy(&run().unwrap_or_default())
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 pub fn is_git_repo(dir: &Path) -> bool {
@@ -80,33 +101,34 @@ pub fn read_status(dir: &Path) -> HashMap<String, FileStatus> {
         return map;
     }
 
-    let Ok(output) = Command::new("git")
-        .current_dir(dir)
-        .args(["status", "--porcelain=v1", "-uall"])
+    let Ok(output) = git(dir)
+        .args(["status", "--porcelain=v1", "-z", "-uall", "--ignored=matching"])
         .output()
     else {
         return map;
     };
-
-    if !output.status.success() {
-        return map;
-    }
-
     let text = String::from_utf8_lossy(&output.stdout);
-    for line in text.lines() {
-        if line.len() < 4 {
+    let mut parts = text.split('\0');
+    while let Some(item) = parts.next() {
+        let (Some(code), Some(path)) = (item.get(0..2), item.get(3..)) else {
             continue;
+        };
+        if code.contains('R') || code.contains('C') {
+            // The old path follows as its own field; a rename deletes it.
+            if let Some(old) = parts.next() {
+                if code.contains('R') {
+                    map.insert(old.to_string(), FileStatus::Deleted);
+                }
+            }
         }
-        let code = &line[0..2];
-        let path = line[3..].trim().trim_matches('"').replace('\\', "/");
         let status = match code {
             "??" => FileStatus::Untracked,
             "!!" => FileStatus::Ignored,
             c if c.contains('D') => FileStatus::Deleted,
-            c if c.contains('A') => FileStatus::Added,
+            c if c.contains('A') || c.contains('R') => FileStatus::Added,
             _ => FileStatus::Modified,
         };
-        map.insert(path, status);
+        map.insert(path.to_string(), status);
     }
     map
 }
@@ -116,8 +138,7 @@ pub fn read_file_diff(dir: &Path, rel_path: &str) -> String {
         return String::new();
     }
 
-    let Ok(output) = Command::new("git")
-        .current_dir(dir)
+    let Ok(output) = git(dir)
         .args(["diff", "HEAD", "--", rel_path])
         .output()
     else {
@@ -132,8 +153,7 @@ pub fn read_history(dir: &Path, limit: usize) -> String {
         return "No git history yet.".to_string();
     }
     let lim = format!("-n{limit}");
-    let Ok(output) = Command::new("git")
-        .current_dir(dir)
+    let Ok(output) = git(dir)
         .args([
             "log",
             &lim,
@@ -157,9 +177,8 @@ pub fn current_branch(dir: &Path) -> Option<String> {
     if !is_git_repo(dir) {
         return None;
     }
-    let output = Command::new("git")
-        .current_dir(dir)
-        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+    let output = git(dir)
+        .args(["symbolic-ref", "--short", "-q", "HEAD"])
         .output()
         .ok()?;
     if output.status.success() {
@@ -171,22 +190,11 @@ pub fn current_branch(dir: &Path) -> Option<String> {
     None
 }
 
-fn auth_remote_url(url: &str, token: &str) -> String {
-    if token.is_empty() {
-        return url.to_string();
-    }
-    if let Some(rest) = url.strip_prefix("https://") {
-        format!("https://x-access-token:{token}@{rest}")
-    } else {
-        url.to_string()
-    }
-}
-
-pub fn fetch_all(dir: &Path, log_tx: impl Fn(LogEntry)) -> Result<String> {
+pub fn fetch_all(dir: &Path, token: &str, log_tx: impl Fn(LogEntry)) -> Result<String> {
     if !is_git_repo(dir) {
         bail!("Not a git repository");
     }
-    run_git(dir, &["fetch", "--all", "--prune"], &log_tx, None)?;
+    run_git(dir, &["fetch", "--all", "--prune"], &log_tx, Some(token))?;
     Ok("Fetch complete".to_string())
 }
 
@@ -227,104 +235,132 @@ pub fn write_gitignore(dir: &Path, template: &str) -> Result<()> {
 
 pub fn execute_push(req: &PushRequest, log_tx: impl Fn(LogEntry)) -> Result<String> {
     let dir = &req.project_dir;
-
-    if !is_git_repo(dir) {
-        run_git(dir, &["init", "-b", &req.target_branch], &log_tx, None)?;
-    }
-
-    if !req.author_name.trim().is_empty() {
-        run_git(dir, &["config", "user.name", req.author_name.trim()], &log_tx, None)?;
-    }
-    if !req.author_email.trim().is_empty() {
-        run_git(dir, &["config", "user.email", req.author_email.trim()], &log_tx, None)?;
-    }
-
-    let curr = current_branch(dir).unwrap_or_default();
-    if curr != req.target_branch {
-        let _ = run_git(dir, &["checkout", "-B", &req.target_branch], &log_tx, None);
-    }
-
-    let remotes_out = run_git(dir, &["remote"], &log_tx, None).unwrap_or_default();
-    if remotes_out.lines().any(|l| l.trim() == req.remote_name) {
-        run_git(dir, &["remote", "set-url", &req.remote_name, &req.remote_url], &log_tx, None)?;
-    } else {
-        run_git(dir, &["remote", "add", &req.remote_name, &req.remote_url], &log_tx, None)?;
-    }
+    let branch = req.target_branch.as_str();
+    let url = req.remote_url.as_str();
+    let tok = Some(req.token.as_str());
 
     if req.selected_files.is_empty() {
         bail!("No files selected");
     }
+    if branch.is_empty() || req.remote_name.is_empty() {
+        bail!("Remote and branch are required");
+    }
 
+    // A dry run only checks access; it must not change the project.
     if req.dry_run {
-        log_tx(LogEntry::new(
-            LogLevel::Info,
-            format!("[dry-run] {} file(s) -> {}", req.selected_files.len(), req.commit_message),
+        let tmp = tempfile::tempdir()?;
+        let found = run_git(tmp.path(), &["ls-remote", "--heads", url, branch], &log_tx, tok)?;
+        let state = if found.is_empty() { "new branch" } else { "existing branch" };
+        for f in &req.selected_files {
+            log_tx(LogEntry::new(LogLevel::Info, format!("  {f}")));
+        }
+        return Ok(format!(
+            "Dry run: {} file(s) would go to {branch} ({state}). Nothing changed.",
+            req.selected_files.len()
         ));
-    } else {
-        run_git(dir, &["reset"], &log_tx, None).ok();
-        for chunk in req.selected_files.chunks(50) {
-            let mut args = vec!["add", "--"];
-            for f in chunk {
-                args.push(f.as_str());
-            }
-            run_git(dir, &args, &log_tx, None)?;
-        }
+    }
 
-        let mut commit_args = vec!["commit"];
+    if !is_git_repo(dir) {
+        run_git(dir, &["init"], &log_tx, None)?;
+    }
+
+    let head_ref = format!("refs/heads/{branch}");
+    if !succeeds(dir, &["rev-parse", "--verify", "-q", "HEAD"]) {
+        // No commits yet (ZIP / plain folder): build on top of the remote history,
+        // otherwise GitHub rejects the push as non-fast-forward.
+        run_git(dir, &["symbolic-ref", "HEAD", &head_ref], &log_tx, None)?;
+        let has_branch = !run_git(dir, &["ls-remote", "--heads", url, &head_ref], &log_tx, tok)?.is_empty();
+        let base = if has_branch {
+            Some(head_ref.as_str())
+        } else if !run_git(dir, &["ls-remote", url, "HEAD"], &log_tx, tok)?.is_empty() {
+            Some("HEAD")
+        } else {
+            None // empty repository
+        };
+        if let Some(base) = base {
+            run_git(dir, &["fetch", url, base], &log_tx, tok)?;
+            run_git(dir, &["update-ref", &head_ref, "FETCH_HEAD"], &log_tx, None)?;
+            run_git(dir, &["reset", "-q"], &log_tx, None)?;
+        }
+    } else if current_branch(dir).as_deref() != Some(branch) {
+        // Never reset an existing branch.
+        if succeeds(dir, &["show-ref", "--verify", "-q", &head_ref]) {
+            run_git(dir, &["checkout", branch], &log_tx, None)?;
+        } else {
+            run_git(dir, &["checkout", "-b", branch], &log_tx, None)?;
+        }
+    }
+
+    let remotes = run_git(dir, &["remote"], &log_tx, None)?;
+    let action = if remotes.lines().any(|l| l.trim() == req.remote_name) { "set-url" } else { "add" };
+    run_git(dir, &["remote", action, &req.remote_name, url], &log_tx, None)?;
+
+    let ignored = ignored_paths(dir, &req.selected_files);
+    let files: Vec<&str> = req
+        .selected_files
+        .iter()
+        .filter(|f| !ignored.contains(*f))
+        .map(String::as_str)
+        .collect();
+    if files.is_empty() {
+        bail!("All selected files are excluded by .gitignore");
+    }
+    if succeeds(dir, &["rev-parse", "--verify", "-q", "HEAD"]) {
+        run_git(dir, &["reset", "-q"], &log_tx, None)?;
+    }
+    for chunk in files.chunks(50) {
+        let mut args = vec!["--literal-pathspecs", "add", "-A", "--"];
+        args.extend_from_slice(chunk);
+        run_git(dir, &args, &log_tx, None)?;
+    }
+
+    // Identity: settings first, then existing git config, then the GitHub account.
+    let mut identity = Vec::new();
+    for (key, value) in [("user.name", req.author_name.trim()), ("user.email", req.author_email.trim())] {
+        let value = if !value.is_empty() {
+            value.to_string()
+        } else if succeeds(dir, &["config", key]) {
+            continue;
+        } else if key == "user.name" {
+            req.account.clone()
+        } else {
+            format!("{}@users.noreply.github.com", req.account)
+        };
+        identity.push(format!("{key}={value}"));
+    }
+
+    let nothing_staged = succeeds(dir, &["diff", "--cached", "--quiet"]);
+    if !nothing_staged || req.amend {
+        let mut args: Vec<&str> = identity.iter().flat_map(|v| ["-c", v.as_str()]).collect();
+        args.push("commit");
         if req.amend {
-            commit_args.push("--amend");
+            args.push("--amend");
         }
-        commit_args.push("-m");
-        commit_args.push(&req.commit_message);
+        args.extend(["-m", req.commit_message.as_str()]);
         if !req.commit_description.trim().is_empty() {
-            commit_args.push("-m");
-            commit_args.push(req.commit_description.trim());
+            args.extend(["-m", req.commit_description.trim()]);
         }
-        if let Err(e) = run_git(dir, &commit_args, &log_tx, None) {
-            if !e.to_string().to_lowercase().contains("nothing to commit") {
-                return Err(e);
-            }
-        }
-    }
-
-    if let Some(tag) = req.tag_name.as_deref() {
-        if !tag.trim().is_empty() && !req.dry_run {
-            run_git(dir, &["tag", "-f", tag.trim()], &log_tx, None)?;
-        }
-    }
-
-    let auth_url = auth_remote_url(&req.remote_url, &req.token);
-    let mut push_args = vec!["push", "-u"];
-    if req.dry_run {
-        push_args.push("--dry-run");
-    }
-    match req.push_mode {
-        PushMode::ForceWithLease => push_args.push("--force-with-lease"),
-        PushMode::ForcePush => push_args.push("--force"),
-        PushMode::DirectPush | PushMode::NewBranchWithPr => {}
-    }
-    push_args.push(&auth_url);
-    push_args.push(&req.target_branch);
-
-    run_git(dir, &push_args, &log_tx, Some(&req.token))?;
-
-    if let Some(tag) = req.tag_name.as_deref() {
-        if !tag.trim().is_empty() {
-            let mut tag_args = vec!["push"];
-            if req.dry_run {
-                tag_args.push("--dry-run");
-            }
-            tag_args.push(&auth_url);
-            tag_args.push(tag.trim());
-            run_git(dir, &tag_args, &log_tx, Some(&req.token))?;
-        }
-    }
-
-    let summary = if req.dry_run {
-        format!("Dry run ok ({})", req.target_branch)
+        run_git(dir, &args, &log_tx, None)?;
     } else {
-        format!("Pushed {} file(s) -> {}/{}", req.selected_files.len(), req.remote_name, req.target_branch)
-    };
-    log_tx(LogEntry::new(LogLevel::Success, &summary));
-    Ok(summary)
+        log_tx(LogEntry::new(LogLevel::Warning, "No changes to commit; pushing existing commits"));
+    }
+
+    let tag = req.tag_name.as_deref();
+    if let Some(tag) = tag {
+        run_git(dir, &["tag", "-f", tag], &log_tx, None)?;
+    }
+
+    let mut args = vec!["push", "-u"];
+    match req.push_mode {
+        PushMode::ForceWithLease => args.push("--force-with-lease"),
+        PushMode::ForcePush => args.push("--force"),
+        _ => {}
+    }
+    args.extend([req.remote_name.as_str(), branch]);
+    run_git(dir, &args, &log_tx, tok)?;
+
+    if let Some(tag) = tag {
+        run_git(dir, &["push", &req.remote_name, &format!("refs/tags/{tag}")], &log_tx, tok)?;
+    }
+    Ok(format!("Pushed to {}/{branch}", req.remote_name))
 }

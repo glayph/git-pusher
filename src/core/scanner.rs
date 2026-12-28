@@ -36,6 +36,11 @@ pub fn extract_zip(zip_path: &Path, flatten_single_root: bool) -> Result<(TempDi
             }
             let mut out_file = File::create(&out_path)?;
             io::copy(&mut entry, &mut out_file)?;
+            #[cfg(unix)]
+            if let Some(mode) = entry.unix_mode() {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&out_path, fs::Permissions::from_mode((mode & 0o777) | 0o600))?;
+            }
         }
     }
 
@@ -112,7 +117,18 @@ pub fn scan_directory(
             git_statuses
                 .get(&rel_path)
                 .copied()
-                .unwrap_or(FileStatus::Untracked)
+                .unwrap_or(if root.join(".git").exists() {
+                    // .gitignore'd directories are reported as "dir/".
+                    if git_statuses.iter().any(|(p, s)| {
+                        *s == FileStatus::Ignored && p.ends_with('/') && rel_path.starts_with(p.as_str())
+                    }) {
+                        FileStatus::Ignored
+                    } else {
+                        FileStatus::Unchanged
+                    }
+                } else {
+                    FileStatus::Untracked
+                })
         };
 
         let secret_warning = if scan_secrets && !is_ignored {
@@ -122,7 +138,7 @@ pub fn scan_directory(
         };
 
         let large_file_warning = size_bytes >= LARGE_FILE_THRESHOLD;
-        let selected = !is_ignored && secret_warning.is_none() && !large_file_warning;
+        let selected = status != FileStatus::Ignored && secret_warning.is_none() && !large_file_warning;
 
         entries.push(FileEntry {
             rel_path,
@@ -133,6 +149,21 @@ pub fn scan_directory(
             secret_warning,
             large_file_warning,
         });
+    }
+
+    // Deleted files are not on disk, but the deletion must be pushable.
+    for (rel_path, status) in git_statuses {
+        if *status == FileStatus::Deleted && !root.join(rel_path).exists() {
+            entries.push(FileEntry {
+                rel_path: rel_path.clone(),
+                abs_path: root.join(rel_path),
+                size_bytes: 0,
+                status: *status,
+                selected: true,
+                secret_warning: None,
+                large_file_warning: false,
+            });
+        }
     }
 
     entries.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -165,7 +196,7 @@ fn detect_secret(rel_path: &str, abs_path: &Path, re: Option<&Regex>) -> Option<
         .unwrap_or("")
         .to_lowercase();
 
-    if file_name == ".env" || file_name.starts_with(".env.") || file_name.ends_with(".pem") || file_name == "id_rsa" {
+    if file_name == ".env" || (file_name.starts_with(".env.") && !file_name.ends_with(".example") && !file_name.ends_with(".sample")) || file_name.ends_with(".pem") || file_name == "id_rsa" {
         return Some("Sensitive filename (.env / key)".to_string());
     }
 

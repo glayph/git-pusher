@@ -67,18 +67,23 @@ pub fn verify_token(token: &str) -> Result<(String, Vec<String>)> {
 /// Fetch authenticated user's accessible repositories (sorted by recently updated).
 pub fn list_repos(token: &str) -> Result<Vec<RepoInfo>> {
     let client = build_client(token)?;
-    let resp = client
-        .get(format!("{API_BASE}/user/repos?per_page=100&sort=updated"))
-        .send()
-        .context("Failed to fetch repositories")?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        bail!("Failed to list repositories ({status})");
+    let mut repos = Vec::new();
+    for page in 1..=20 {
+        let resp = client
+            .get(format!("{API_BASE}/user/repos?per_page=100&sort=updated&page={page}"))
+            .send()
+            .context("Failed to fetch repositories")?;
+        if !resp.status().is_success() {
+            bail!("Failed to list repositories ({})", resp.status());
+        }
+        let arr: Vec<Value> = resp.json()?;
+        let last = arr.len() < 100;
+        repos.extend(arr.into_iter().filter_map(parse_repo));
+        if last {
+            break;
+        }
     }
-
-    let arr: Vec<Value> = resp.json()?;
-    Ok(arr.into_iter().filter_map(parse_repo).collect())
+    Ok(repos)
 }
 
 pub fn create_repo(

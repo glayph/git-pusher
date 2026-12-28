@@ -3,18 +3,6 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum ThemeMode {
-    FrostedDark,
-    FrostedLight,
-}
-
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::FrostedDark
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PushMode {
     DirectPush,
     NewBranchWithPr,
@@ -79,9 +67,9 @@ impl Default for PushProfile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
     pub version: u32,
-    pub theme: ThemeMode,
     pub default_account_id: Option<String>,
     pub accounts: Vec<AccountProfile>,
     pub default_author_name: String,
@@ -89,7 +77,6 @@ pub struct AppConfig {
     pub default_branch: String,
     pub flatten_zip_root: bool,
     pub scan_secrets_before_push: bool,
-    pub frosted_opacity: u8,
     pub active_profile_index: usize,
     pub profiles: Vec<PushProfile>,
 }
@@ -98,7 +85,6 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             version: 2,
-            theme: ThemeMode::FrostedDark,
             default_account_id: None,
             accounts: Vec::new(),
             default_author_name: String::new(),
@@ -106,7 +92,6 @@ impl Default for AppConfig {
             default_branch: "main".to_string(),
             flatten_zip_root: true,
             scan_secrets_before_push: true,
-            frosted_opacity: 222,
             active_profile_index: 0,
             profiles: vec![PushProfile::default()],
         }
@@ -148,6 +133,7 @@ pub struct FileEntry {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct RepoInfo {
     pub name: String,
     pub full_name: String,
@@ -184,22 +170,13 @@ impl LogEntry {
     }
 }
 
-/// VS Code-style left Activity Bar sections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SidebarView {
-    Explorer,
-    SourceControl,
-    Releases,
-    Admin,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CenterTab {
     Preview,
     Diff,
     History,
-    ReleasesAndPr,
-    RepoAdmin,
+    Release,
+    NewRepo,
 }
 
 #[derive(Debug)]
