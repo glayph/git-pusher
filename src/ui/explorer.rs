@@ -1,10 +1,11 @@
 use crate::models::{FileEntry, FileStatus};
-use crate::ui::theme::FrostedPalette;
+use crate::ui::theme::{format_bytes, FrostedPalette};
 use egui::{Context, RichText, ScrollArea};
 
 pub struct ExplorerAction {
     pub selected_file_idx: Option<usize>,
     pub rescan: bool,
+    pub generate_gitignore: Option<&'static str>,
 }
 
 pub fn show(
@@ -17,32 +18,50 @@ pub fn show(
     let mut action = ExplorerAction {
         selected_file_idx: None,
         rescan: false,
+        generate_gitignore: None,
     };
 
     egui::SidePanel::left("explorer_panel")
         .resizable(true)
-        .default_width(270.0)
-        .min_width(200.0)
+        .default_width(250.0)
+        .min_width(180.0)
         .frame(
             egui::Frame::none()
                 .fill(palette.surface_glass)
                 .stroke(egui::Stroke::new(1.0, palette.border_subtle))
-                .inner_margin(egui::Margin::same(10.0)),
+                .inner_margin(egui::Margin::same(8.0)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("PROJECT EXPLORER").strong().small().color(palette.text_muted));
+                ui.label(RichText::new("EXPLORER").strong().small().color(palette.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("↻").on_hover_text("Rescan files").clicked() {
+                    if ui.small_button("↻").on_hover_text("Rescan").clicked() {
                         action.rescan = true;
                     }
+                    ui.menu_button(".gitignore", |ui| {
+                        if ui.button("Rust").clicked() {
+                            action.generate_gitignore = Some("rust");
+                            ui.close_menu();
+                        }
+                        if ui.button("Node").clicked() {
+                            action.generate_gitignore = Some("node");
+                            ui.close_menu();
+                        }
+                        if ui.button("Python").clicked() {
+                            action.generate_gitignore = Some("python");
+                            ui.close_menu();
+                        }
+                        if ui.button("General").clicked() {
+                            action.generate_gitignore = Some("general");
+                            ui.close_menu();
+                        }
+                    });
                 });
             });
 
-            ui.add_space(4.0);
             ui.add(
                 egui::TextEdit::singleline(search)
-                    .hint_text("Filter files...")
+                    .hint_text("Search files...")
                     .desired_width(f32::INFINITY),
             );
 
@@ -59,22 +78,20 @@ pub fn show(
                         f.selected = false;
                     }
                 }
-                let count = files.iter().filter(|f| f.selected).count();
-                ui.label(
-                    RichText::new(format!("{count}/{} selected", files.len()))
-                        .small()
-                        .color(palette.text_muted),
-                );
+                if ui.small_button("Invert").clicked() {
+                    for f in files.iter_mut() {
+                        if f.status != FileStatus::Ignored {
+                            f.selected = !f.selected;
+                        }
+                    }
+                }
             });
 
             ui.separator();
 
             if files.is_empty() {
-                ui.add_space(24.0);
-                ui.label(
-                    RichText::new("Select a Folder, Files, or .zip archive from the top bar to begin.")
-                        .color(palette.text_muted),
-                );
+                ui.add_space(20.0);
+                ui.label(RichText::new("Drop folder or .zip here").small().color(palette.text_muted));
                 return;
             }
 
@@ -90,8 +107,7 @@ pub fn show(
                             FileStatus::Added | FileStatus::Untracked => palette.success,
                             FileStatus::Modified => palette.accent,
                             FileStatus::Deleted => palette.danger,
-                            FileStatus::Ignored => palette.text_muted,
-                            FileStatus::Unchanged => palette.text_muted,
+                            _ => palette.text_muted,
                         };
                         ui.label(
                             RichText::new(file.status.badge())
@@ -110,20 +126,18 @@ pub fn show(
                             palette.text_primary
                         };
 
-                        if ui
-                            .selectable_label(is_sel, RichText::new(&file.rel_path).color(name_color))
-                            .clicked()
-                        {
+                        let resp = ui.selectable_label(
+                            is_sel,
+                            RichText::new(&file.rel_path).small().color(name_color),
+                        );
+                        if resp.clicked() {
                             *selected_file_idx = Some(idx);
                             action.selected_file_idx = Some(idx);
                         }
-
-                        if file.secret_warning.is_some() {
-                            ui.label(RichText::new("!").strong().color(palette.warning))
-                                .on_hover_text(file.secret_warning.as_deref().unwrap_or("Secret warning"));
-                        } else if file.large_file_warning {
-                            ui.label(RichText::new("100M+").small().color(palette.danger))
-                                .on_hover_text("Exceeds GitHub 100 MB limit (consider Git LFS)");
+                        if let Some(w) = &file.secret_warning {
+                            resp.on_hover_text(w);
+                        } else {
+                            resp.on_hover_text(format_bytes(file.size_bytes));
                         }
                     });
                 }

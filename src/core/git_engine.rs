@@ -1,6 +1,7 @@
 use crate::models::{FileStatus, LogEntry, LogLevel, PushMode};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
@@ -40,7 +41,7 @@ fn run_git(
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
-        .context("Failed to execute `git`. Ensure Git is installed and in your PATH.")?;
+        .context("Git not found in PATH")?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -112,7 +113,7 @@ pub fn read_status(dir: &Path) -> HashMap<String, FileStatus> {
 
 pub fn read_file_diff(dir: &Path, rel_path: &str) -> String {
     if !is_git_repo(dir) {
-        return "Not an initialized Git repository yet. Diff will appear after first commit or clone.".to_string();
+        return String::new();
     }
 
     let Ok(output) = Command::new("git")
@@ -120,14 +121,35 @@ pub fn read_file_diff(dir: &Path, rel_path: &str) -> String {
         .args(["diff", "HEAD", "--", rel_path])
         .output()
     else {
-        return "Could not run `git diff`.".to_string();
+        return String::new();
     };
 
-    let diff = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if diff.is_empty() {
-        "No uncommitted line diff against HEAD (file may be new or unchanged).".to_string()
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+pub fn read_history(dir: &Path, limit: usize) -> String {
+    if !is_git_repo(dir) {
+        return "No git history yet.".to_string();
+    }
+    let lim = format!("-n{limit}");
+    let Ok(output) = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "log",
+            &lim,
+            "--graph",
+            "--pretty=format:%h  %ad  %an  %s",
+            "--date=short",
+        ])
+        .output()
+    else {
+        return "Failed to read history.".to_string();
+    };
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() {
+        "No commits yet.".to_string()
     } else {
-        diff
+        text
     }
 }
 
@@ -149,7 +171,6 @@ pub fn current_branch(dir: &Path) -> Option<String> {
     None
 }
 
-/// Injects token safely into an HTTPS GitHub URL only in-memory for the push command.
 fn auth_remote_url(url: &str, token: &str) -> String {
     if token.is_empty() {
         return url.to_string();
@@ -159,6 +180,49 @@ fn auth_remote_url(url: &str, token: &str) -> String {
     } else {
         url.to_string()
     }
+}
+
+pub fn fetch_all(dir: &Path, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    run_git(dir, &["fetch", "--all", "--prune"], &log_tx, None)?;
+    Ok("Fetch complete".to_string())
+}
+
+pub fn pull_rebase(dir: &Path, remote: &str, branch: &str, token: &str, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let out = run_git(dir, &["pull", "--rebase", remote, branch], &log_tx, Some(token))?;
+    Ok(if out.is_empty() { "Up to date".to_string() } else { out })
+}
+
+pub fn stash_push(dir: &Path, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    run_git(dir, &["stash", "push", "-u"], &log_tx, None)?;
+    Ok("Stashed changes".to_string())
+}
+
+pub fn stash_pop(dir: &Path, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    run_git(dir, &["stash", "pop"], &log_tx, None)?;
+    Ok("Applied stash".to_string())
+}
+
+pub fn write_gitignore(dir: &Path, template: &str) -> Result<()> {
+    let content = match template {
+        "rust" => "/target\nCargo.lock\n.env\n*.log\n.DS_Store\n",
+        "node" => "node_modules/\ndist/\n.next/\n.env\n.env.*\n*.log\n.DS_Store\n",
+        "python" => "__pycache__/\n*.py[cod]\n.venv/\nvenv/\n.env\n*.log\n.DS_Store\n",
+        _ => ".env\n.env.*\n*.key\n*.pem\n*.log\nnode_modules/\ntarget/\ndist/\n.DS_Store\nThumbs.db\n",
+    };
+    let path = dir.join(".gitignore");
+    fs::write(path, content).context("Failed to write .gitignore")
 }
 
 pub fn execute_push(req: &PushRequest, log_tx: impl Fn(LogEntry)) -> Result<String> {
@@ -175,16 +239,11 @@ pub fn execute_push(req: &PushRequest, log_tx: impl Fn(LogEntry)) -> Result<Stri
         run_git(dir, &["config", "user.email", req.author_email.trim()], &log_tx, None)?;
     }
 
-    // Ensure target branch exists and is checked out
     let curr = current_branch(dir).unwrap_or_default();
     if curr != req.target_branch {
-        let switch_res = run_git(dir, &["checkout", "-B", &req.target_branch], &log_tx, None);
-        if let Err(e) = switch_res {
-            log_tx(LogEntry::new(LogLevel::Warning, format!("Branch checkout note: {e}")));
-        }
+        let _ = run_git(dir, &["checkout", "-B", &req.target_branch], &log_tx, None);
     }
 
-    // Configure clean remote URL (without embedding token on disk)
     let remotes_out = run_git(dir, &["remote"], &log_tx, None).unwrap_or_default();
     if remotes_out.lines().any(|l| l.trim() == req.remote_name) {
         run_git(dir, &["remote", "set-url", &req.remote_name, &req.remote_url], &log_tx, None)?;
@@ -193,20 +252,15 @@ pub fn execute_push(req: &PushRequest, log_tx: impl Fn(LogEntry)) -> Result<Stri
     }
 
     if req.selected_files.is_empty() {
-        bail!("No files selected to commit and push.");
+        bail!("No files selected");
     }
 
     if req.dry_run {
         log_tx(LogEntry::new(
             LogLevel::Info,
-            format!(
-                "[DRY RUN] Would stage {} file(s) and commit with message: \"{}\"",
-                req.selected_files.len(),
-                req.commit_message
-            ),
+            format!("[dry-run] {} file(s) -> {}", req.selected_files.len(), req.commit_message),
         ));
     } else {
-        // Stage selected files in chunks to avoid CLI argument length limits
         run_git(dir, &["reset"], &log_tx, None).ok();
         for chunk in req.selected_files.chunks(50) {
             let mut args = vec!["add", "--"];
@@ -216,7 +270,6 @@ pub fn execute_push(req: &PushRequest, log_tx: impl Fn(LogEntry)) -> Result<Stri
             run_git(dir, &args, &log_tx, None)?;
         }
 
-        // Check if there is anything staged
         let mut commit_args = vec!["commit"];
         if req.amend {
             commit_args.push("--amend");
@@ -227,30 +280,19 @@ pub fn execute_push(req: &PushRequest, log_tx: impl Fn(LogEntry)) -> Result<Stri
             commit_args.push("-m");
             commit_args.push(req.commit_description.trim());
         }
-        match run_git(dir, &commit_args, &log_tx, None) {
-            Ok(_) => {}
-            Err(e) => {
-                let msg = e.to_string().to_lowercase();
-                if msg.contains("nothing to commit") {
-                    log_tx(LogEntry::new(
-                        LogLevel::Warning,
-                        "Nothing new to commit — proceeding with push of existing commits.",
-                    ));
-                } else {
-                    return Err(e);
-                }
+        if let Err(e) = run_git(dir, &commit_args, &log_tx, None) {
+            if !e.to_string().to_lowercase().contains("nothing to commit") {
+                return Err(e);
             }
         }
     }
 
-    // Create optional tag
     if let Some(tag) = req.tag_name.as_deref() {
         if !tag.trim().is_empty() && !req.dry_run {
             run_git(dir, &["tag", "-f", tag.trim()], &log_tx, None)?;
         }
     }
 
-    // Build authenticated push URL (never persisted to .git/config)
     let auth_url = auth_remote_url(&req.remote_url, &req.token);
     let mut push_args = vec!["push", "-u"];
     if req.dry_run {
@@ -279,15 +321,9 @@ pub fn execute_push(req: &PushRequest, log_tx: impl Fn(LogEntry)) -> Result<Stri
     }
 
     let summary = if req.dry_run {
-        format!("Dry run succeeded for branch '{}'. No remote changes made.", req.target_branch)
+        format!("Dry run ok ({})", req.target_branch)
     } else {
-        format!(
-            "Successfully pushed {} file(s) to {}/{} ({}).",
-            req.selected_files.len(),
-            req.remote_name,
-            req.target_branch,
-            req.push_mode.label()
-        )
+        format!("Pushed {} file(s) -> {}/{}", req.selected_files.len(), req.remote_name, req.target_branch)
     };
     log_tx(LogEntry::new(LogLevel::Success, &summary));
     Ok(summary)

@@ -25,10 +25,10 @@ pub enum PushMode {
 impl PushMode {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::DirectPush => "Direct Push",
-            Self::NewBranchWithPr => "New Branch + PR",
-            Self::ForceWithLease => "Force (--force-with-lease)",
-            Self::ForcePush => "Force Push (--force)",
+            Self::DirectPush => "Direct",
+            Self::NewBranchWithPr => "Branch + PR",
+            Self::ForceWithLease => "Force (lease)",
+            Self::ForcePush => "Force",
         }
     }
 }
@@ -61,7 +61,7 @@ pub struct PushProfile {
 impl Default for PushProfile {
     fn default() -> Self {
         Self {
-            name: "Default Main Push".to_string(),
+            name: "main".to_string(),
             remote: "origin".to_string(),
             target_branch: "main".to_string(),
             push_mode: PushMode::DirectPush,
@@ -97,7 +97,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             theme: ThemeMode::FrostedDark,
             default_account_id: None,
             accounts: Vec::new(),
@@ -106,7 +106,7 @@ impl Default for AppConfig {
             default_branch: "main".to_string(),
             flatten_zip_root: true,
             scan_secrets_before_push: true,
-            frosted_opacity: 215,
+            frosted_opacity: 222,
             active_profile_index: 0,
             profiles: vec![PushProfile::default()],
         }
@@ -131,7 +131,7 @@ impl FileStatus {
             Self::Deleted => "D",
             Self::Untracked => "U",
             Self::Ignored => "I",
-            Self::Unchanged => "·",
+            Self::Unchanged => " ",
         }
     }
 }
@@ -184,12 +184,22 @@ impl LogEntry {
     }
 }
 
+/// VS Code-style left Activity Bar sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarView {
+    Explorer,
+    SourceControl,
+    Releases,
+    Admin,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CenterTab {
     Preview,
     Diff,
-    RepoAdmin,
+    History,
     ReleasesAndPr,
+    RepoAdmin,
 }
 
 #[derive(Debug)]
@@ -208,6 +218,8 @@ pub enum WorkerEvent {
         path: String,
         content: String,
     },
+    HistoryLoaded(String),
+    SyncCompleted(String),
     PushCompleted {
         summary: String,
     },

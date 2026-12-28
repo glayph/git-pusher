@@ -7,6 +7,7 @@ pub struct TopBarAction {
     pub open_files: bool,
     pub open_zip: bool,
     pub refresh_repos: bool,
+    pub open_palette: bool,
     pub open_settings: bool,
     pub repo_changed: Option<usize>,
 }
@@ -27,60 +28,50 @@ pub fn show(
         open_files: false,
         open_zip: false,
         refresh_repos: false,
+        open_palette: false,
         open_settings: false,
         repo_changed: None,
     };
 
     egui::TopBottomPanel::top("top_bar")
-        .exact_height(50.0)
+        .exact_height(38.0)
         .frame(
             egui::Frame::none()
-                .fill(palette.surface_glass)
+                .fill(palette.activity_bar)
                 .stroke(egui::Stroke::new(1.0, palette.border_subtle))
-                .inner_margin(egui::Margin::symmetric(14.0, 8.0)),
+                .inner_margin(egui::Margin::symmetric(10.0, 4.0)),
         )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(
-                    RichText::new("GitPush Studio")
-                        .strong()
-                        .size(16.0)
-                        .color(palette.accent),
-                );
+                ui.label(RichText::new("GitPush").strong().small().color(palette.accent));
                 ui.separator();
 
-                if ui.button("Folder").clicked() {
+                if ui.small_button("Folder").clicked() {
                     action.open_folder = true;
                 }
-                if ui.button("Files").clicked() {
+                if ui.small_button("Files").clicked() {
                     action.open_files = true;
                 }
-                if ui.button("ZIP").clicked() {
+                if ui.small_button("ZIP").clicked() {
                     action.open_zip = true;
                 }
-
-                ui.label(
-                    RichText::new(project_label)
-                        .small()
-                        .color(palette.text_muted),
-                );
+                ui.label(RichText::new(project_label).small().color(palette.text_muted));
 
                 ui.separator();
 
                 let current_repo_label = selected_repo
                     .and_then(|i| repos.get(i))
                     .map(|r| r.full_name.as_str())
-                    .unwrap_or("Select Repo...");
+                    .unwrap_or("Repo...");
 
                 egui::ComboBox::from_id_salt("repo_selector")
                     .selected_text(current_repo_label)
-                    .width(200.0)
+                    .width(180.0)
                     .show_ui(ui, |ui| {
                         for (idx, repo) in repos.iter().enumerate() {
-                            let tag = if repo.private { "[Private]" } else { "[Public]" };
-                            let label = format!("{} {tag}", repo.full_name);
+                            let tag = if repo.private { "🔒" } else { "🌐" };
                             if ui
-                                .selectable_label(*selected_repo == Some(idx), label)
+                                .selectable_label(*selected_repo == Some(idx), format!("{tag} {}", repo.full_name))
                                 .clicked()
                             {
                                 *selected_repo = Some(idx);
@@ -96,28 +87,21 @@ pub fn show(
                 ui.separator();
                 ui.selectable_value(active_tab, CenterTab::Preview, "Preview");
                 ui.selectable_value(active_tab, CenterTab::Diff, "Diff");
-                ui.selectable_value(active_tab, CenterTab::ReleasesAndPr, "PR / Release");
-                ui.selectable_value(active_tab, CenterTab::RepoAdmin, "Admin");
+                ui.selectable_value(active_tab, CenterTab::History, "History");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Settings").clicked() {
+                    if ui.small_button(connected_user.unwrap_or("Token")).clicked() {
                         action.open_settings = true;
                     }
                     if busy {
                         ui.spinner();
                     }
-                    if let Some(user) = connected_user {
-                        ui.label(
-                            RichText::new(format!("@{user}"))
-                                .small()
-                                .color(palette.success),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new("No Token")
-                                .small()
-                                .color(palette.warning),
-                        );
+                    if ui
+                        .small_button(RichText::new("Ctrl+K").monospace().small().color(palette.text_muted))
+                        .on_hover_text("Command Palette")
+                        .clicked()
+                    {
+                        action.open_palette = true;
                     }
                 });
             });

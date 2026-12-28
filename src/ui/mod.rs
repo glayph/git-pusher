@@ -1,4 +1,6 @@
+pub mod activity_bar;
 pub mod center_panel;
+pub mod command_palette;
 pub mod console_drawer;
 pub mod explorer;
 pub mod push_panel;

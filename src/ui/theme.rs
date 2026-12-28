@@ -1,9 +1,10 @@
-use crate::models::ThemeMode;
+use crate::models::{FileEntry, FileStatus, ThemeMode};
 use egui::{Color32, Context, Rounding, Stroke, Visuals};
 
 #[derive(Clone, Copy)]
 pub struct FrostedPalette {
     pub bg_base: Color32,
+    pub activity_bar: Color32,
     pub surface_glass: Color32,
     pub surface_elevated: Color32,
     pub border_subtle: Color32,
@@ -18,32 +19,35 @@ pub struct FrostedPalette {
 
 impl FrostedPalette {
     pub fn from_mode(mode: &ThemeMode, opacity: u8) -> Self {
-        let a = opacity.clamp(120, 250);
-        let a_card = a.saturating_add(15).min(255);
+        let a = opacity.clamp(140, 250);
+        let a_bar = a.saturating_add(10).min(255);
         match mode {
+            // Inspired by VS Code Dark Modern + Frosted Glass
             ThemeMode::FrostedDark => Self {
-                bg_base: Color32::from_rgba_unmultiplied(12, 16, 26, a.saturating_sub(25)),
-                surface_glass: Color32::from_rgba_unmultiplied(20, 26, 40, a),
-                surface_elevated: Color32::from_rgba_unmultiplied(28, 36, 56, a_card),
-                border_subtle: Color32::from_rgba_unmultiplied(148, 163, 184, 48),
-                text_primary: Color32::from_rgb(241, 245, 249),
-                text_muted: Color32::from_rgb(148, 163, 184),
-                accent: Color32::from_rgb(56, 189, 248),      // Crisp cyan glow
-                accent_soft: Color32::from_rgba_unmultiplied(56, 189, 248, 38),
-                success: Color32::from_rgb(52, 211, 153),
+                bg_base: Color32::from_rgba_unmultiplied(24, 24, 27, a.saturating_sub(20)),
+                activity_bar: Color32::from_rgba_unmultiplied(20, 20, 23, a_bar),
+                surface_glass: Color32::from_rgba_unmultiplied(30, 30, 34, a),
+                surface_elevated: Color32::from_rgba_unmultiplied(39, 39, 44, a_bar),
+                border_subtle: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+                text_primary: Color32::from_rgb(228, 228, 231),
+                text_muted: Color32::from_rgb(138, 138, 147),
+                accent: Color32::from_rgb(56, 189, 248),
+                accent_soft: Color32::from_rgba_unmultiplied(56, 189, 248, 34),
+                success: Color32::from_rgb(74, 222, 128),
                 warning: Color32::from_rgb(251, 191, 36),
                 danger: Color32::from_rgb(248, 113, 113),
             },
             ThemeMode::FrostedLight => Self {
-                bg_base: Color32::from_rgba_unmultiplied(238, 242, 248, a.saturating_sub(20)),
-                surface_glass: Color32::from_rgba_unmultiplied(250, 252, 255, a),
-                surface_elevated: Color32::from_rgba_unmultiplied(255, 255, 255, a_card),
-                border_subtle: Color32::from_rgba_unmultiplied(100, 116, 139, 55),
-                text_primary: Color32::from_rgb(15, 23, 42),
-                text_muted: Color32::from_rgb(71, 85, 105),
+                bg_base: Color32::from_rgba_unmultiplied(243, 243, 245, a.saturating_sub(15)),
+                activity_bar: Color32::from_rgba_unmultiplied(235, 235, 238, a_bar),
+                surface_glass: Color32::from_rgba_unmultiplied(249, 249, 251, a),
+                surface_elevated: Color32::from_rgba_unmultiplied(255, 255, 255, a_bar),
+                border_subtle: Color32::from_rgba_unmultiplied(15, 23, 42, 28),
+                text_primary: Color32::from_rgb(24, 24, 27),
+                text_muted: Color32::from_rgb(113, 113, 122),
                 accent: Color32::from_rgb(2, 132, 199),
-                accent_soft: Color32::from_rgba_unmultiplied(2, 132, 199, 28),
-                success: Color32::from_rgb(5, 150, 105),
+                accent_soft: Color32::from_rgba_unmultiplied(2, 132, 199, 26),
+                success: Color32::from_rgb(22, 163, 74),
                 warning: Color32::from_rgb(217, 119, 6),
                 danger: Color32::from_rgb(220, 38, 38),
             },
@@ -62,27 +66,27 @@ pub fn apply_frosted_theme(ctx: &Context, mode: &ThemeMode, opacity: u8) -> Fros
     visuals.panel_fill = p.bg_base;
     visuals.extreme_bg_color = p.bg_base;
     visuals.faint_bg_color = p.surface_glass;
-    visuals.window_rounding = Rounding::same(12.0);
+    visuals.window_rounding = Rounding::same(8.0);
     visuals.window_stroke = Stroke::new(1.0, p.border_subtle);
-    visuals.menu_rounding = Rounding::same(10.0);
+    visuals.menu_rounding = Rounding::same(6.0);
 
     visuals.widgets.noninteractive.bg_fill = p.surface_glass;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border_subtle);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
+    visuals.widgets.noninteractive.rounding = Rounding::same(5.0);
 
     visuals.widgets.inactive.bg_fill = p.surface_elevated;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border_subtle);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    visuals.widgets.inactive.rounding = Rounding::same(8.0);
+    visuals.widgets.inactive.rounding = Rounding::same(5.0);
 
     visuals.widgets.hovered.bg_fill = p.accent_soft;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
-    visuals.widgets.hovered.rounding = Rounding::same(8.0);
+    visuals.widgets.hovered.rounding = Rounding::same(5.0);
 
     visuals.widgets.active.bg_fill = p.accent;
     visuals.widgets.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
-    visuals.widgets.active.rounding = Rounding::same(8.0);
+    visuals.widgets.active.rounding = Rounding::same(5.0);
 
     visuals.selection.bg_fill = p.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0, p.accent);
@@ -90,18 +94,65 @@ pub fn apply_frosted_theme(ctx: &Context, mode: &ThemeMode, opacity: u8) -> Fros
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.window_margin = egui::Margin::same(14.0);
+    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+    style.spacing.button_padding = egui::vec2(8.0, 4.0);
+    style.spacing.window_margin = egui::Margin::same(10.0);
     ctx.set_style(style);
 
     p
 }
 
-pub fn glass_frame(p: &FrostedPalette) -> egui::Frame {
-    egui::Frame::none()
-        .fill(p.surface_glass)
-        .stroke(Stroke::new(1.0, p.border_subtle))
-        .rounding(Rounding::same(12.0))
-        .inner_margin(egui::Margin::same(12.0))
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+pub fn suggest_commit_message(files: &[FileEntry]) -> String {
+    let selected: Vec<&FileEntry> = files.iter().filter(|f| f.selected).collect();
+    if selected.is_empty() {
+        return "chore: update".to_string();
+    }
+    let added = selected
+        .iter()
+        .filter(|f| matches!(f.status, FileStatus::Added | FileStatus::Untracked))
+        .count();
+    let modified = selected
+        .iter()
+        .filter(|f| f.status == FileStatus::Modified)
+        .count();
+    let deleted = selected
+        .iter()
+        .filter(|f| f.status == FileStatus::Deleted)
+        .count();
+
+    if selected.len() == 1 {
+        let name = &selected[0].rel_path;
+        let prefix = match selected[0].status {
+            FileStatus::Added | FileStatus::Untracked => "feat: add",
+            FileStatus::Deleted => "chore: remove",
+            _ => "update:",
+        };
+        return format!("{prefix} {name}");
+    }
+
+    let mut parts = Vec::new();
+    if added > 0 {
+        parts.push(format!("add {added}"));
+    }
+    if modified > 0 {
+        parts.push(format!("update {modified}"));
+    }
+    if deleted > 0 {
+        parts.push(format!("remove {deleted}"));
+    }
+    if parts.is_empty() {
+        format!("chore: sync {} files", selected.len())
+    } else {
+        format!("chore: {} files", parts.join(", "))
+    }
 }

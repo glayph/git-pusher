@@ -1,9 +1,13 @@
 use crate::core::{config, git_engine, github_api, scanner};
 use crate::models::{
     AccountProfile, AppConfig, CenterTab, FileEntry, LogEntry, LogLevel, PushMode, PushProfile,
-    RepoInfo, WorkerEvent,
+    RepoInfo, SidebarView, ThemeMode, WorkerEvent,
 };
-use crate::ui::{center_panel, console_drawer, explorer, push_panel, settings_modal, theme, top_bar};
+use crate::ui::command_palette::PaletteCommand;
+use crate::ui::{
+    activity_bar, center_panel, command_palette, console_drawer, explorer, push_panel,
+    settings_modal, theme, top_bar,
+};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -17,6 +21,8 @@ pub struct GitPushApp {
     token_status: String,
     settings_open: bool,
     console_open: bool,
+    palette_open: bool,
+    palette_query: String,
     busy: bool,
 
     // Project state
@@ -28,6 +34,7 @@ pub struct GitPushApp {
     file_search: String,
     preview_text: String,
     diff_text: String,
+    history_text: String,
 
     // GitHub state
     repos: Vec<RepoInfo>,
@@ -35,6 +42,7 @@ pub struct GitPushApp {
     branches: Vec<String>,
 
     // Navigation & Push panel
+    active_sidebar: SidebarView,
     active_tab: CenterTab,
     remote_name: String,
     target_branch: String,
@@ -65,34 +73,20 @@ impl GitPushApp {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = config::load_config();
         let (tx, rx) = mpsc::channel();
-        let mut logs = vec![LogEntry::new(
-            LogLevel::Info,
-            "GitPush Studio initialized (Pure Rust + Frosted UI).",
-        )];
+        let logs = vec![LogEntry::new(LogLevel::Info, "Ready")];
 
         let mut active_token = None;
         let mut token_status = String::new();
         if let Some(acc_id) = cfg.default_account_id.as_deref() {
-            match config::load_token(acc_id) {
-                Ok(tok) => {
-                    token_status = "Loaded token from OS Keychain.".to_string();
-                    active_token = Some(tok.clone());
-                    let tx_clone = tx.clone();
-                    thread::spawn(move || match github_api::list_repos(&tok) {
-                        Ok(repos) => {
-                            let _ = tx_clone.send(WorkerEvent::ReposLoaded(repos));
-                        }
-                        Err(e) => {
-                            let _ = tx_clone.send(WorkerEvent::Log(LogEntry::new(
-                                LogLevel::Warning,
-                                format!("Could not auto-refresh repos: {e}"),
-                            )));
-                        }
-                    });
-                }
-                Err(e) => {
-                    logs.push(LogEntry::new(LogLevel::Warning, format!("Keychain note: {e}")));
-                }
+            if let Ok(tok) = config::load_token(acc_id) {
+                token_status = "Keychain loaded".to_string();
+                active_token = Some(tok.clone());
+                let tx_clone = tx.clone();
+                thread::spawn(move || {
+                    if let Ok(repos) = github_api::list_repos(&tok) {
+                        let _ = tx_clone.send(WorkerEvent::ReposLoaded(repos));
+                    }
+                });
             }
         }
 
@@ -104,18 +98,22 @@ impl GitPushApp {
             token_status,
             settings_open: false,
             console_open: false,
+            palette_open: false,
+            palette_query: String::new(),
             busy: false,
             _temp_dir: None,
             project_dir: None,
-            project_label: "No project loaded".to_string(),
+            project_label: "—".to_string(),
             files: Vec::new(),
             selected_file_idx: None,
             file_search: String::new(),
             preview_text: String::new(),
             diff_text: String::new(),
+            history_text: String::new(),
             repos: Vec::new(),
             selected_repo: None,
             branches: vec![default_branch.clone()],
+            active_sidebar: SidebarView::Explorer,
             active_tab: CenterTab::Preview,
             remote_name: "origin".to_string(),
             target_branch: default_branch.clone(),
@@ -143,6 +141,41 @@ impl GitPushApp {
         self.logs.push(LogEntry::new(level, msg));
     }
 
+    fn load_dropped_path(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            self._temp_dir = None;
+            self.project_label = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "folder".to_string());
+            self.project_dir = Some(path);
+            self.rescan_project();
+        } else if path.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("zip")) == Some(true) {
+            match scanner::extract_zip(&path, self.cfg.flatten_zip_root) {
+                Ok((tmp, root)) => {
+                    self._temp_dir = Some(tmp);
+                    self.project_label = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "archive.zip".to_string());
+                    self.project_dir = Some(root);
+                    self.rescan_project();
+                }
+                Err(e) => self.log(LogLevel::Error, format!("ZIP error: {e}")),
+            }
+        } else if path.is_file() {
+            match scanner::stage_individual_files(&[path]) {
+                Ok((tmp, root)) => {
+                    self._temp_dir = Some(tmp);
+                    self.project_label = "1 file".to_string();
+                    self.project_dir = Some(root);
+                    self.rescan_project();
+                }
+                Err(e) => self.log(LogLevel::Error, format!("File error: {e}")),
+            }
+        }
+    }
+
     fn rescan_project(&mut self) {
         let Some(dir) = self.project_dir.clone() else {
             return;
@@ -160,10 +193,18 @@ impl GitPushApp {
             self.target_branch = branch;
         }
         self.update_selected_file_views();
-        self.log(
-            LogLevel::Info,
-            format!("Scanned {} file(s) from {}", self.files.len(), self.project_label),
-        );
+        self.refresh_history();
+    }
+
+    fn refresh_history(&self) {
+        let Some(dir) = self.project_dir.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let hist = git_engine::read_history(&dir, 30);
+            let _ = tx.send(WorkerEvent::HistoryLoaded(hist));
+        });
     }
 
     fn update_selected_file_views(&mut self) {
@@ -199,9 +240,7 @@ impl GitPushApp {
                     self.busy = false;
                     let acc_id = format!("github-{username}");
                     if let Some(tok) = self.active_token.as_deref() {
-                        if let Err(e) = config::store_token(&acc_id, tok) {
-                            self.log(LogLevel::Warning, format!("Keychain save warning: {e}"));
-                        }
+                        let _ = config::store_token(&acc_id, tok);
                     }
                     self.cfg.default_account_id = Some(acc_id.clone());
                     self.cfg.accounts = vec![AccountProfile {
@@ -211,10 +250,10 @@ impl GitPushApp {
                         scopes,
                     }];
                     let _ = config::save_config(&self.cfg);
-                    self.token_status = format!("Connected as @{username}");
+                    self.token_status = format!("@{username}");
                     self.repos = repos;
                     self.token_input.clear();
-                    self.log(LogLevel::Success, format!("Authenticated with GitHub as @{username}."));
+                    self.log(LogLevel::Success, format!("Connected @{username}"));
                 }
                 WorkerEvent::TokenError(err) => {
                     self.busy = false;
@@ -223,12 +262,11 @@ impl GitPushApp {
                 }
                 WorkerEvent::ReposLoaded(repos) => {
                     self.busy = false;
-                    self.log(LogLevel::Info, format!("Loaded {} repository/repositories.", repos.len()));
                     self.repos = repos;
                 }
                 WorkerEvent::RepoCreated(repo) => {
                     self.busy = false;
-                    self.log(LogLevel::Success, format!("Created repository {}", repo.full_name));
+                    self.log(LogLevel::Success, format!("Created {}", repo.full_name));
                     self.repos.insert(0, repo);
                     self.selected_repo = Some(0);
                     self.new_repo_name.clear();
@@ -240,6 +278,14 @@ impl GitPushApp {
                 WorkerEvent::DiffLoaded { path: _, content } => {
                     self.diff_text = content;
                 }
+                WorkerEvent::HistoryLoaded(hist) => {
+                    self.history_text = hist;
+                }
+                WorkerEvent::SyncCompleted(msg) => {
+                    self.busy = false;
+                    self.log(LogLevel::Success, msg);
+                    self.rescan_project();
+                }
                 WorkerEvent::PushCompleted { summary } => {
                     self.busy = false;
                     self.console_open = true;
@@ -249,32 +295,64 @@ impl GitPushApp {
                 WorkerEvent::PushFailed(err) => {
                     self.busy = false;
                     self.console_open = true;
-                    self.log(LogLevel::Error, format!("Push failed: {err}"));
+                    self.log(LogLevel::Error, err);
                 }
                 WorkerEvent::PrCreated(url) => {
                     self.busy = false;
-                    self.log(LogLevel::Success, format!("PR created: {url}"));
+                    self.log(LogLevel::Success, format!("PR: {url}"));
                 }
                 WorkerEvent::ReleaseCreated(url) => {
                     self.busy = false;
-                    self.log(LogLevel::Success, format!("Release published: {url}"));
+                    self.log(LogLevel::Success, format!("Release: {url}"));
                 }
             }
         }
     }
 
+    fn run_sync_op(&mut self, op: &'static str) {
+        let Some(dir) = self.project_dir.clone() else {
+            self.log(LogLevel::Warning, "No project loaded");
+            return;
+        };
+        let remote = self.remote_name.clone();
+        let branch = self.target_branch.clone();
+        let token = self.active_token.clone().unwrap_or_default();
+        self.busy = true;
+        self.console_open = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let log_tx = |e| {
+                let _ = tx.send(WorkerEvent::Log(e));
+            };
+            let res = match op {
+                "fetch" => git_engine::fetch_all(&dir, log_tx),
+                "pull" => git_engine::pull_rebase(&dir, &remote, &branch, &token, log_tx),
+                "stash" => git_engine::stash_push(&dir, log_tx),
+                "pop" => git_engine::stash_pop(&dir, log_tx),
+                _ => Ok("Done".to_string()),
+            };
+            match res {
+                Ok(msg) => {
+                    let _ = tx.send(WorkerEvent::SyncCompleted(msg));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::PushFailed(e.to_string()));
+                }
+            }
+        });
+    }
+
     fn trigger_push(&mut self, dry_run: bool) {
         let Some(project_dir) = self.project_dir.clone() else {
-            self.log(LogLevel::Warning, "Load a folder, files, or ZIP archive first.");
+            self.log(LogLevel::Warning, "Load folder or ZIP first");
             return;
         };
         let Some(repo) = self.selected_repo.and_then(|i| self.repos.get(i)).cloned() else {
-            self.log(LogLevel::Warning, "Select a target GitHub repository first.");
+            self.log(LogLevel::Warning, "Select a repository");
             return;
         };
         let Some(token) = self.active_token.clone() else {
             self.settings_open = true;
-            self.log(LogLevel::Warning, "Connect your GitHub token in Settings first.");
             return;
         };
 
@@ -330,7 +408,7 @@ impl GitPushApp {
                             &pr_title,
                             &pr_head,
                             &pr_base,
-                            "Created automatically by GitPush Studio.",
+                            "",
                         ) {
                             Ok(url) => {
                                 let _ = tx.send(WorkerEvent::PrCreated(url));
@@ -338,7 +416,7 @@ impl GitPushApp {
                             Err(e) => {
                                 let _ = tx.send(WorkerEvent::Log(LogEntry::new(
                                     LogLevel::Warning,
-                                    format!("Push succeeded, but PR failed: {e}"),
+                                    format!("PR error: {e}"),
                                 )));
                             }
                         }
@@ -351,13 +429,78 @@ impl GitPushApp {
             }
         });
     }
+
+    fn execute_palette_cmd(&mut self, cmd: PaletteCommand) {
+        match cmd {
+            PaletteCommand::OpenFolder => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.load_dropped_path(dir);
+                }
+            }
+            PaletteCommand::OpenFiles => {
+                if let Some(files) = rfd::FileDialog::new().pick_files() {
+                    if !files.is_empty() {
+                        if let Ok((tmp, root)) = scanner::stage_individual_files(&files) {
+                            self._temp_dir = Some(tmp);
+                            self.project_label = format!("{} files", files.len());
+                            self.project_dir = Some(root);
+                            self.rescan_project();
+                        }
+                    }
+                }
+            }
+            PaletteCommand::OpenZip => {
+                if let Some(zp) = rfd::FileDialog::new().add_filter("ZIP", &["zip"]).pick_file() {
+                    self.load_dropped_path(zp);
+                }
+            }
+            PaletteCommand::DryRun => self.trigger_push(true),
+            PaletteCommand::PushNow => self.trigger_push(false),
+            PaletteCommand::Fetch => self.run_sync_op("fetch"),
+            PaletteCommand::PullRebase => self.run_sync_op("pull"),
+            PaletteCommand::StashPush => self.run_sync_op("stash"),
+            PaletteCommand::StashPop => self.run_sync_op("pop"),
+            PaletteCommand::ToggleConsole => self.console_open = !self.console_open,
+            PaletteCommand::ToggleTheme => {
+                self.cfg.theme = match self.cfg.theme {
+                    ThemeMode::FrostedDark => ThemeMode::FrostedLight,
+                    ThemeMode::FrostedLight => ThemeMode::FrostedDark,
+                };
+                let _ = config::save_config(&self.cfg);
+            }
+            PaletteCommand::OpenHistory => {
+                self.active_tab = CenterTab::History;
+                self.refresh_history();
+            }
+            PaletteCommand::OpenSettings => self.settings_open = true,
+            PaletteCommand::OpenReleases => self.active_tab = CenterTab::ReleasesAndPr,
+            PaletteCommand::OpenAdmin => self.active_tab = CenterTab::RepoAdmin,
+        }
+    }
 }
 
 impl eframe::App for GitPushApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events();
-        let palette = theme::apply_frosted_theme(ctx, &self.cfg.theme, self.cfg.frosted_opacity);
 
+        // Global Ctrl+K shortcut for Command Palette
+        if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.mac_cmd) && i.key_pressed(egui::Key::K)) {
+            self.palette_open = !self.palette_open;
+        }
+
+        // Drag-and-drop folder, files, or .zip support
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if let Some(first) = dropped.into_iter().next() {
+            self.load_dropped_path(first);
+        }
+
+        let palette = theme::apply_frosted_theme(ctx, &self.cfg.theme, self.cfg.frosted_opacity);
         let connected_user = self.cfg.accounts.first().map(|a| a.username.as_str());
 
         let top_act = top_bar::show(
@@ -370,51 +513,20 @@ impl eframe::App for GitPushApp {
             self.busy,
             &palette,
         );
-
         if top_act.open_settings {
             self.settings_open = true;
         }
+        if top_act.open_palette {
+            self.palette_open = true;
+        }
         if top_act.open_folder {
-            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                self._temp_dir = None;
-                self.project_label = dir
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "Folder".to_string());
-                self.project_dir = Some(dir);
-                self.rescan_project();
-            }
+            self.execute_palette_cmd(PaletteCommand::OpenFolder);
         }
         if top_act.open_files {
-            if let Some(files) = rfd::FileDialog::new().pick_files() {
-                if !files.is_empty() {
-                    match scanner::stage_individual_files(&files) {
-                        Ok((tmp, root)) => {
-                            self._temp_dir = Some(tmp);
-                            self.project_label = format!("{} selected file(s)", files.len());
-                            self.project_dir = Some(root);
-                            self.rescan_project();
-                        }
-                        Err(e) => self.log(LogLevel::Error, format!("Failed to load files: {e}")),
-                    }
-                }
-            }
+            self.execute_palette_cmd(PaletteCommand::OpenFiles);
         }
         if top_act.open_zip {
-            if let Some(zip_path) = rfd::FileDialog::new().add_filter("ZIP archive", &["zip"]).pick_file() {
-                match scanner::extract_zip(&zip_path, self.cfg.flatten_zip_root) {
-                    Ok((tmp, root)) => {
-                        self._temp_dir = Some(tmp);
-                        self.project_label = zip_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_else(|| "archive.zip".to_string());
-                        self.project_dir = Some(root);
-                        self.rescan_project();
-                    }
-                    Err(e) => self.log(LogLevel::Error, format!("ZIP extraction failed: {e}")),
-                }
-            }
+            self.execute_palette_cmd(PaletteCommand::OpenZip);
         }
         if top_act.refresh_repos {
             if let Some(tok) = self.active_token.clone() {
@@ -445,7 +557,38 @@ impl eframe::App for GitPushApp {
             }
         }
 
-        console_drawer::show(ctx, &mut self.console_open, &mut self.logs, &palette);
+        // VS Code-style Activity Bar
+        let prev_view = self.active_sidebar;
+        let act = activity_bar::show(ctx, &mut self.active_sidebar, &palette);
+        if act.open_settings {
+            self.settings_open = true;
+        }
+        if act.toggle_palette {
+            self.palette_open = !self.palette_open;
+        }
+        if prev_view != self.active_sidebar {
+            match self.active_sidebar {
+                SidebarView::Explorer => self.active_tab = CenterTab::Preview,
+                SidebarView::SourceControl => self.active_tab = CenterTab::Diff,
+                SidebarView::Releases => self.active_tab = CenterTab::ReleasesAndPr,
+                SidebarView::Admin => self.active_tab = CenterTab::RepoAdmin,
+            }
+        }
+
+        let selected_count = self.files.iter().filter(|f| f.selected).count();
+        let total_bytes: u64 = self.files.iter().filter(|f| f.selected).map(|f| f.size_bytes).sum();
+        let secret_warnings = self.files.iter().filter(|f| f.secret_warning.is_some()).count();
+
+        console_drawer::show(
+            ctx,
+            &mut self.console_open,
+            &mut self.logs,
+            &self.target_branch,
+            selected_count,
+            total_bytes,
+            secret_warnings,
+            &palette,
+        );
 
         let exp_act = explorer::show(
             ctx,
@@ -460,9 +603,17 @@ impl eframe::App for GitPushApp {
         if exp_act.selected_file_idx.is_some() {
             self.update_selected_file_views();
         }
-
-        let selected_count = self.files.iter().filter(|f| f.selected).count();
-        let secret_warnings = self.files.iter().filter(|f| f.secret_warning.is_some()).count();
+        if let Some(tpl) = exp_act.generate_gitignore {
+            if let Some(dir) = &self.project_dir {
+                match git_engine::write_gitignore(dir, tpl) {
+                    Ok(()) => {
+                        self.log(LogLevel::Success, format!(".gitignore ({tpl}) created"));
+                        self.rescan_project();
+                    }
+                    Err(e) => self.log(LogLevel::Error, format!("{e}")),
+                }
+            }
+        }
 
         let push_act = push_panel::show(
             ctx,
@@ -477,10 +628,24 @@ impl eframe::App for GitPushApp {
             &self.cfg.profiles,
             &mut self.cfg.active_profile_index,
             selected_count,
-            secret_warnings,
             self.busy,
             &palette,
         );
+        if push_act.auto_commit_msg {
+            self.commit_message = theme::suggest_commit_message(&self.files);
+        }
+        if push_act.fetch {
+            self.run_sync_op("fetch");
+        }
+        if push_act.pull_rebase {
+            self.run_sync_op("pull");
+        }
+        if push_act.stash_push {
+            self.run_sync_op("stash");
+        }
+        if push_act.stash_pop {
+            self.run_sync_op("pop");
+        }
         if push_act.run_dry_run {
             self.trigger_push(true);
         }
@@ -488,11 +653,11 @@ impl eframe::App for GitPushApp {
             self.trigger_push(false);
         }
         if push_act.save_profile {
-            let prof_name = format!("{} -> {}", self.remote_name.trim(), self.target_branch.trim());
+            let prof_name = self.target_branch.trim().to_string();
             self.cfg.profiles.push(PushProfile {
                 name: prof_name.clone(),
                 remote: self.remote_name.trim().to_string(),
-                target_branch: self.target_branch.trim().to_string(),
+                target_branch: prof_name.clone(),
                 push_mode: self.push_mode.clone(),
                 auto_create_pr: self.push_mode == PushMode::NewBranchWithPr,
                 create_tag: !self.optional_tag.trim().is_empty(),
@@ -500,7 +665,7 @@ impl eframe::App for GitPushApp {
             });
             self.cfg.active_profile_index = self.cfg.profiles.len() - 1;
             let _ = config::save_config(&self.cfg);
-            self.log(LogLevel::Success, format!("Saved push profile '{prof_name}'."));
+            self.log(LogLevel::Success, format!("Saved profile '{prof_name}'"));
         }
 
         let selected_file = self.selected_file_idx.and_then(|i| self.files.get(i));
@@ -512,6 +677,7 @@ impl eframe::App for GitPushApp {
             selected_file,
             &self.preview_text,
             &self.diff_text,
+            &self.history_text,
             selected_repo_ref,
             &self.target_branch,
             &mut self.new_repo_name,
@@ -525,7 +691,9 @@ impl eframe::App for GitPushApp {
             &mut self.rel_notes,
             &palette,
         );
-
+        if center_act.refresh_history {
+            self.refresh_history();
+        }
         if let Some((name, desc, private)) = center_act.create_repo {
             if let Some(tok) = self.active_token.clone() {
                 self.busy = true;
@@ -573,6 +741,10 @@ impl eframe::App for GitPushApp {
             }
         }
 
+        if let Some(cmd) = command_palette::show(ctx, &mut self.palette_open, &mut self.palette_query, &palette) {
+            self.execute_palette_cmd(cmd);
+        }
+
         let set_act = settings_modal::show(
             ctx,
             &mut self.settings_open,
@@ -585,7 +757,7 @@ impl eframe::App for GitPushApp {
         if let Some(tok) = set_act.verify_token {
             self.active_token = Some(tok.clone());
             self.busy = true;
-            self.token_status = "Verifying token with GitHub...".to_string();
+            self.token_status = "Verifying...".to_string();
             let tx = self.tx.clone();
             thread::spawn(move || match github_api::verify_token(&tok) {
                 Ok((username, scopes)) => {
@@ -602,10 +774,8 @@ impl eframe::App for GitPushApp {
             });
         }
         if set_act.save_config {
-            match config::save_config(&self.cfg) {
-                Ok(()) => self.log(LogLevel::Success, "Preferences saved."),
-                Err(e) => self.log(LogLevel::Error, format!("Failed to save config: {e}")),
-            }
+            let _ = config::save_config(&self.cfg);
+            self.log(LogLevel::Success, "Saved");
         }
         if set_act.disconnect_account {
             if let Some(acc_id) = self.cfg.default_account_id.take() {
@@ -615,9 +785,8 @@ impl eframe::App for GitPushApp {
             self.active_token = None;
             self.repos.clear();
             self.selected_repo = None;
-            self.token_status = "Disconnected.".to_string();
+            self.token_status = "Disconnected".to_string();
             let _ = config::save_config(&self.cfg);
-            self.log(LogLevel::Info, "Disconnected GitHub account.");
         }
 
         if self.busy {
