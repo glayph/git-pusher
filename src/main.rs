@@ -12,8 +12,8 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("GitPush Studio")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([820.0, 520.0]),
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([880.0, 540.0]),
         ..Default::default()
     };
 

@@ -27,6 +27,25 @@ impl Default for PushMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileFilter {
+    All,
+    Changed,
+    Selected,
+    Warnings,
+}
+
+impl FileFilter {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Changed => "Changed",
+            Self::Selected => "Selected",
+            Self::Warnings => "Warnings",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountProfile {
     pub id: String,
@@ -133,6 +152,24 @@ pub struct FileEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct CommitEntry {
+    pub full_sha: String,
+    pub short_sha: String,
+    pub author: String,
+    pub email: String,
+    pub date: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommitDetail {
+    pub full_sha: String,
+    pub body: String,
+    pub files: Vec<(String, String)>, // (status badge e.g. M/A/D, path)
+    pub diff: String,
+}
+
+#[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct RepoInfo {
     pub name: String,
@@ -174,6 +211,7 @@ impl LogEntry {
 pub enum CenterTab {
     Preview,
     Diff,
+    Patch,
     History,
     Release,
     NewRepo,
@@ -195,7 +233,8 @@ pub enum WorkerEvent {
         path: String,
         content: String,
     },
-    HistoryLoaded(String),
+    CommitsLoaded(Vec<CommitEntry>),
+    CommitDetailLoaded(CommitDetail),
     SyncCompleted(String),
     PushCompleted {
         summary: String,

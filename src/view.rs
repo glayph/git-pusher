@@ -1,10 +1,25 @@
-//! Plain egui UI: toolbar, file list, push panel, content tabs, log.
+//! Productive egui 0.29 UI: toolbar, searchable repo picker, file & patch explorer,
+//! color-coded diff/patch viewer, context-aware push panel, keyboard shortcuts, and live log.
 use crate::app::GitPushApp;
+use crate::core::patch::{PatchApplyMethod, PatchChangeType, PatchTarget};
 use crate::core::{git_engine, github_api};
-use crate::models::{CenterTab, FileStatus, LogLevel, PushMode, WorkerEvent};
-use eframe::egui::{self, Button, Color32, RichText, ScrollArea, TextEdit};
+use crate::models::{CenterTab, FileFilter, FileStatus, LogLevel, PushMode, WorkerEvent};
+use eframe::egui::{self, Button, Color32, RichText, Rounding, ScrollArea, Stroke, TextEdit};
 
-fn size(b: u64) -> String {
+const ACCENT: Color32 = Color32::from_rgb(56, 139, 253);
+const ACCENT_GREEN: Color32 = Color32::from_rgb(46, 160, 67);
+const COLOR_ADD: Color32 = Color32::from_rgb(63, 185, 80);
+const COLOR_MOD: Color32 = Color32::from_rgb(210, 153, 34);
+const COLOR_DEL: Color32 = Color32::from_rgb(248, 81, 73);
+const COLOR_NEW: Color32 = Color32::from_rgb(88, 166, 255);
+const COLOR_HUNK: Color32 = Color32::from_rgb(121, 192, 255);
+const COLOR_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
+const BG_ADD: Color32 = Color32::from_rgba_unmultiplied(46, 160, 67, 28);
+const BG_DEL: Color32 = Color32::from_rgba_unmultiplied(248, 81, 73, 28);
+const BG_WARN: Color32 = Color32::from_rgba_unmultiplied(210, 153, 34, 34);
+const BG_CARD: Color32 = Color32::from_rgb(30, 35, 42);
+
+fn format_size(b: u64) -> String {
     match b {
         0..=1023 => format!("{b} B"),
         1024..=1_048_575 => format!("{:.1} KB", b as f64 / 1024.0),
@@ -12,31 +27,108 @@ fn size(b: u64) -> String {
     }
 }
 
-fn field(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    ui.label(label);
-    ui.add(TextEdit::singleline(value).desired_width(f32::INFINITY));
+fn field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
+    ui.label(RichText::new(label).small().color(COLOR_MUTED));
+    ui.add(TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
+}
+
+fn status_color(status: FileStatus) -> Color32 {
+    match status {
+        FileStatus::Added => COLOR_ADD,
+        FileStatus::Modified => COLOR_MOD,
+        FileStatus::Deleted => COLOR_DEL,
+        FileStatus::Untracked => COLOR_NEW,
+        FileStatus::Ignored => COLOR_MUTED,
+        FileStatus::Unchanged => Color32::from_rgb(110, 118, 129),
+    }
+}
+
+fn patch_change_color(change: PatchChangeType) -> Color32 {
+    match change {
+        PatchChangeType::Added => COLOR_ADD,
+        PatchChangeType::Modified => COLOR_MOD,
+        PatchChangeType::Deleted => COLOR_DEL,
+        PatchChangeType::Renamed => COLOR_NEW,
+    }
+}
+
+fn render_diff_lines(ui: &mut egui::Ui, content: &str, max_lines: usize) {
+    for line in content.lines().take(max_lines) {
+        let mut text = RichText::new(line).monospace().size(12.5);
+        let bg = if line.starts_with("+++ ") || line.starts_with("--- ") || line.starts_with("diff --git ") || line.starts_with("index ") {
+            text = text.strong().color(Color32::from_rgb(201, 209, 217));
+            None
+        } else if line.starts_with("@@ ") {
+            text = text.color(COLOR_HUNK);
+            Some(Color32::from_rgba_unmultiplied(56, 139, 253, 24))
+        } else if line.starts_with('+') {
+            text = text.color(COLOR_ADD);
+            Some(BG_ADD)
+        } else if line.starts_with('-') {
+            text = text.color(COLOR_DEL);
+            Some(BG_DEL)
+        } else {
+            text = text.color(Color32::from_rgb(190, 198, 208));
+            None
+        };
+
+        if let Some(fill) = bg {
+            egui::Frame::none().fill(fill).inner_margin(egui::Margin::symmetric(4.0, 0.5)).show(ui, |ui| {
+                ui.add(egui::Label::new(text).extend());
+            });
+        } else {
+            ui.add(egui::Label::new(text).extend());
+        }
+    }
+}
+
+fn apply_theme_once(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_rounding = Rounding::same(8.0);
+    visuals.widgets.noninteractive.rounding = Rounding::same(5.0);
+    visuals.widgets.inactive.rounding = Rounding::same(5.0);
+    visuals.widgets.hovered.rounding = Rounding::same(5.0);
+    visuals.widgets.active.rounding = Rounding::same(5.0);
+    visuals.selection.bg_fill = ACCENT;
+    visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.panel_fill = Color32::from_rgb(22, 27, 34);
+    visuals.window_fill = Color32::from_rgb(26, 31, 39);
+    visuals.extreme_bg_color = Color32::from_rgb(13, 17, 23);
+    ctx.set_visuals(visuals);
+
+    ctx.style_mut(|style| {
+        style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+    });
 }
 
 impl eframe::App for GitPushApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        static THEME_INIT: std::sync::Once = std::sync::Once::new();
+        THEME_INIT.call_once(|| apply_theme_once(ctx));
+
         self.poll_events();
         // Background threads do not wake the UI by themselves.
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
 
+        // Handle drag & drop (patches load into Patch tab without discarding local project).
         let dropped = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         self.open_files(dropped);
+
+        self.handle_shortcuts(ctx);
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.toolbar(ui));
         egui::TopBottomPanel::bottom("log")
             .resizable(self.console_open)
             .show(ctx, |ui| self.log_view(ui));
         egui::SidePanel::left("files")
-            .default_width(260.0)
-            .width_range(200.0..=420.0)
+            .default_width(290.0)
+            .width_range(220.0..=440.0)
             .show(ctx, |ui| self.file_list(ui));
         egui::SidePanel::right("push")
-            .resizable(false)
-            .exact_width(260.0)
+            .resizable(true)
+            .default_width(290.0)
+            .width_range(250.0..=380.0)
             .show(ctx, |ui| {
                 ScrollArea::vertical().show(ui, |ui| self.push_form(ui));
             });
@@ -46,33 +138,145 @@ impl eframe::App for GitPushApp {
 }
 
 impl GitPushApp {
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.wants_keyboard_input() {
+            let push_hotkey = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+            if push_hotkey && !self.busy {
+                self.trigger_active_push(false);
+            }
+            return;
+        }
+
+        let (open_folder, open_patch, rescan, toggle_log, push_hotkey, dry_run_hotkey) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            let shift = i.modifiers.shift;
+            (
+                cmd && !shift && i.key_pressed(egui::Key::O),
+                cmd && shift && i.key_pressed(egui::Key::P),
+                cmd && !shift && i.key_pressed(egui::Key::R),
+                cmd && !shift && i.key_pressed(egui::Key::L),
+                cmd && !shift && i.key_pressed(egui::Key::Enter),
+                cmd && shift && i.key_pressed(egui::Key::D),
+            )
+        });
+
+        if open_folder {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                self.load_dropped_path(dir);
+            }
+        }
+        if open_patch {
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter("Patch / Diff", &["patch", "diff"])
+                .pick_files()
+            {
+                self.load_patch_files(files);
+            }
+        }
+        if rescan {
+            self.rescan_project();
+        }
+        if toggle_log {
+            self.console_open = !self.console_open;
+        }
+        if push_hotkey && !self.busy {
+            self.trigger_active_push(false);
+        }
+        if dry_run_hotkey && !self.busy {
+            self.trigger_active_push(true);
+        }
+    }
+
+    fn is_patch_mode(&self) -> bool {
+        self.active_tab == CenterTab::Patch && !self.loaded_patches.is_empty()
+    }
+
+    fn trigger_active_push(&mut self, dry_run: bool) {
+        if self.is_patch_mode() {
+            self.trigger_patch_push(dry_run, false);
+        } else {
+            self.trigger_push(dry_run);
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
+        ui.add_space(5.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Open folder").clicked() {
+            ui.label(RichText::new("GitPush Studio").strong().color(Color32::WHITE));
+            ui.separator();
+
+            if ui
+                .button("Folder")
+                .on_hover_text("Open local folder or git repo (Ctrl+O)")
+                .clicked()
+            {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     self.load_dropped_path(dir);
                 }
             }
-            if ui.button("Open files / ZIP").clicked() {
+            if ui
+                .button("Files / ZIP")
+                .on_hover_text("Open individual files or a .zip archive")
+                .clicked()
+            {
                 if let Some(files) = rfd::FileDialog::new().pick_files() {
                     self.open_files(files);
                 }
             }
+            let patch_btn = if self.loaded_patches.is_empty() {
+                Button::new("Patch (.patch/.diff)")
+            } else {
+                Button::new(format!("Patch ({})", self.loaded_patches.len())).fill(Color32::from_rgb(38, 79, 120))
+            };
+            if ui
+                .add(patch_btn)
+                .on_hover_text("Load one or more .patch/.diff files to apply & push (Ctrl+Shift+P)")
+                .clicked()
+            {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter("Patch / Diff", &["patch", "diff"])
+                    .pick_files()
+                {
+                    self.load_patch_files(files);
+                }
+            }
+
             ui.separator();
 
+            // Searchable repository picker.
             let current = self.selected_repo().map(|r| r.full_name.clone());
             let mut picked = None;
             egui::ComboBox::from_id_salt("repo")
-                .width(220.0)
+                .width(240.0)
                 .selected_text(current.as_deref().unwrap_or("Select repository"))
                 .show_ui(ui, |ui| {
-                    for (i, r) in self.repos.iter().enumerate() {
-                        let label = if r.private { format!("{} (private)", r.full_name) } else { r.full_name.clone() };
-                        if ui.selectable_label(self.selected_repo == Some(i), label).clicked() {
-                            picked = Some(i);
+                    ui.add(
+                        TextEdit::singleline(&mut self.repo_search)
+                            .hint_text("Filter repositories...")
+                            .desired_width(220.0),
+                    );
+                    ui.separator();
+                    let needle = self.repo_search.trim().to_lowercase();
+                    ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                        let mut shown = 0usize;
+                        for (i, r) in self.repos.iter().enumerate() {
+                            if !needle.is_empty() && !r.full_name.to_lowercase().contains(&needle) {
+                                continue;
+                            }
+                            shown += 1;
+                            let label = if r.private {
+                                format!("{}  [private]", r.full_name)
+                            } else {
+                                r.full_name.clone()
+                            };
+                            if ui.selectable_label(self.selected_repo == Some(i), label).clicked() {
+                                picked = Some(i);
+                            }
                         }
-                    }
+                        if shown == 0 {
+                            ui.weak("No matching repositories.");
+                        }
+                    });
                 });
             if let Some(i) = picked {
                 self.selected_repo = picked;
@@ -84,45 +288,119 @@ impl GitPushApp {
                 self.spawn_api(move |t| Ok(WorkerEvent::BranchesLoaded(github_api::list_branches(t, &repo.full_name)?)));
                 self.busy = was_busy;
             }
-            if ui.button("Refresh").clicked() {
+
+            if ui.button("Refresh").on_hover_text("Reload GitHub repositories").clicked() {
                 self.spawn_api(|t| Ok(WorkerEvent::ReposLoaded(github_api::list_repos(t)?)));
             }
+
             ui.separator();
-            let account = self.cfg.accounts.first().map(|a| format!("@{}", a.username));
-            if ui.button(format!("Settings {}", account.unwrap_or_else(|| "(not connected)".into()))).clicked() {
+            if !self.cfg.accounts.is_empty() {
+                let active_label = self
+                    .active_account()
+                    .map(|a| format!("@{}", a.username))
+                    .unwrap_or_else(|| "Select account".to_string());
+                let mut switch_to: Option<String> = None;
+                let mut add_new = false;
+                egui::ComboBox::from_id_salt("account_switcher")
+                    .width(145.0)
+                    .selected_text(active_label)
+                    .show_ui(ui, |ui| {
+                        for acc in &self.cfg.accounts {
+                            let is_active = self.active_account_id.as_deref() == Some(acc.id.as_str());
+                            let label = format!("@{}", acc.username);
+                            if ui.selectable_label(is_active, label).clicked() && !is_active {
+                                switch_to = Some(acc.id.clone());
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("+ Add account...").clicked() {
+                            add_new = true;
+                        }
+                    });
+                if let Some(id) = switch_to {
+                    self.switch_account(&id);
+                }
+                if add_new {
+                    self.settings_open = true;
+                }
+            }
+
+            let settings_label = if self.active_token.is_none() {
+                "Connect GitHub"
+            } else {
+                "Settings"
+            };
+            let settings_btn = if self.active_token.is_none() {
+                Button::new(settings_label).fill(Color32::from_rgb(138, 90, 20))
+            } else {
+                Button::new(settings_label)
+            };
+            if ui.add(settings_btn).clicked() {
                 self.settings_open = true;
             }
             if self.busy {
                 ui.spinner();
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(5.0);
     }
 
     fn log_view(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button(if self.console_open { "Hide log" } else { "Show log" }).clicked() {
+            if ui
+                .button(if self.console_open { "Hide log" } else { "Show log" })
+                .on_hover_text("Toggle log drawer (Ctrl+L)")
+                .clicked()
+            {
                 self.console_open = !self.console_open;
             }
-            if self.console_open && ui.button("Clear").clicked() {
-                self.logs.clear();
+            if self.console_open {
+                if ui.button("Copy log").clicked() {
+                    let all = self
+                        .logs
+                        .iter()
+                        .map(|e| format!("{}  {}", e.timestamp.format("%H:%M:%S"), e.message))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.copy_text(all);
+                }
+                if ui.button("Clear").clicked() {
+                    self.logs.clear();
+                }
+            }
+            if let Some(url) = self.last_url.clone() {
+                if ui.button("Copy last URL").on_hover_text(&url).clicked() {
+                    ui.copy_text(url);
+                }
             }
             if let Some(last) = self.logs.last() {
-                ui.add(egui::Label::new(last.message.lines().next().unwrap_or("")).truncate());
+                let first_line = last.message.lines().next().unwrap_or("");
+                let color = match last.level {
+                    LogLevel::Error => COLOR_DEL,
+                    LogLevel::Warning => COLOR_MOD,
+                    LogLevel::Success => COLOR_ADD,
+                    _ => COLOR_MUTED,
+                };
+                ui.add(egui::Label::new(RichText::new(first_line).color(color)).truncate());
             }
         });
         if self.console_open {
+            ui.add_space(2.0);
             ScrollArea::vertical()
                 .auto_shrink([false; 2])
-                .max_height(160.0)
+                .max_height(170.0)
                 .stick_to_bottom(true)
                 .show(ui, |ui| {
                     for e in &self.logs {
-                        let text = RichText::new(format!("{}  {}", e.timestamp.format("%H:%M:%S"), e.message)).monospace();
+                        let text = RichText::new(format!("{}  {}", e.timestamp.format("%H:%M:%S"), e.message))
+                            .monospace()
+                            .size(12.0);
                         ui.label(match e.level {
-                            LogLevel::Error => text.color(ui.visuals().error_fg_color),
-                            LogLevel::Warning => text.color(ui.visuals().warn_fg_color),
-                            _ => text,
+                            LogLevel::Error => text.color(COLOR_DEL),
+                            LogLevel::Warning => text.color(COLOR_MOD),
+                            LogLevel::Success => text.color(COLOR_ADD),
+                            LogLevel::Command => text.color(COLOR_HUNK),
+                            LogLevel::Info => text,
                         });
                     }
                 });
@@ -131,20 +409,115 @@ impl GitPushApp {
 
     fn file_list(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.strong(if self.project_dir.is_some() { self.project_label.as_str() } else { "No project" });
-        ui.add(TextEdit::singleline(&mut self.file_search).hint_text("Search files").desired_width(f32::INFINITY));
+
+        // Loaded patches quick card when patches are present.
+        if !self.loaded_patches.is_empty() {
+            egui::Frame::none()
+                .fill(BG_CARD)
+                .rounding(Rounding::same(6.0))
+                .stroke(Stroke::new(1.0, Color32::from_rgb(56, 139, 253)))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("Patches ({})", self.loaded_patches.len()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Clear").clicked() {
+                                self.clear_patches();
+                            }
+                        });
+                    });
+                    ui.add_space(2.0);
+                    let mut clicked_patch = None;
+                    for (idx, p) in self.loaded_patches.iter().enumerate() {
+                        let is_sel = self.active_tab == CenterTab::Patch && self.selected_patch_idx == Some(idx);
+                        let label = format!(
+                            "{}  (+{} / -{})",
+                            p.file_name, p.total_additions, p.total_deletions
+                        );
+                        let mut text = RichText::new(label).small();
+                        if p.secret_warning.is_some() {
+                            text = text.color(COLOR_MOD);
+                        }
+                        if ui.add(Button::new(text).selected(is_sel).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
+                            clicked_patch = Some(idx);
+                        }
+                    }
+                    if let Some(i) = clicked_patch {
+                        self.selected_patch_idx = Some(i);
+                        self.active_tab = CenterTab::Patch;
+                    }
+                });
+            ui.add_space(6.0);
+        }
+
+        // Project header + quick stats.
+        ui.horizontal(|ui| {
+            ui.strong(if self.project_dir.is_some() {
+                self.project_label.as_str()
+            } else {
+                "No project"
+            });
+            if !self.files.is_empty() {
+                let changed = self
+                    .files
+                    .iter()
+                    .filter(|f| !matches!(f.status, FileStatus::Unchanged | FileStatus::Ignored))
+                    .count();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(format!("{changed} changed"));
+                });
+            }
+        });
+
+        ui.add(
+            TextEdit::singleline(&mut self.file_search)
+                .hint_text("Search files...")
+                .desired_width(f32::INFINITY),
+        );
+
+        // Filter pills.
+        let warn_count = self
+            .files
+            .iter()
+            .filter(|f| f.secret_warning.is_some() || f.large_file_warning)
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            for filter in [
+                FileFilter::All,
+                FileFilter::Changed,
+                FileFilter::Selected,
+                FileFilter::Warnings,
+            ] {
+                let label = if filter == FileFilter::Warnings && warn_count > 0 {
+                    format!("Warn ({warn_count})")
+                } else {
+                    filter.label().to_string()
+                };
+                ui.selectable_value(&mut self.file_filter, filter, label);
+            }
+        });
+
         let mut template = None;
         ui.horizontal_wrapped(|ui| {
             // "All" never picks ignored, secret or oversized files.
-            if ui.button("All").clicked() {
+            if ui.small_button("Sel all").on_hover_text("Select all safe files").clicked() {
                 for f in &mut self.files {
-                    f.selected = f.status != FileStatus::Ignored && f.secret_warning.is_none() && !f.large_file_warning;
+                    f.selected = f.status != FileStatus::Ignored
+                        && f.secret_warning.is_none()
+                        && !f.large_file_warning;
                 }
             }
-            if ui.button("None").clicked() {
+            if ui.small_button("Sel changed").on_hover_text("Select only added/modified/deleted/untracked").clicked() {
+                for f in &mut self.files {
+                    f.selected = !matches!(f.status, FileStatus::Unchanged | FileStatus::Ignored)
+                        && f.secret_warning.is_none()
+                        && !f.large_file_warning;
+                }
+            }
+            if ui.small_button("None").clicked() {
                 self.files.iter_mut().for_each(|f| f.selected = false);
             }
-            if ui.button("Rescan").clicked() {
+            if ui.small_button("Rescan").on_hover_text("Rescan project (Ctrl+R)").clicked() {
                 self.rescan_project();
             }
             ui.menu_button(".gitignore", |ui| {
@@ -166,14 +539,38 @@ impl GitPushApp {
             }
         }
         ui.separator();
+
         if self.files.is_empty() {
-            ui.label("Drop a folder, ZIP or files here.");
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                ui.weak("Drop a folder, ZIP, files,");
+                ui.weak("or a .patch / .diff file here.");
+            });
             return;
         }
-        let filter = self.file_search.trim().to_lowercase();
+
+        let needle = self.file_search.trim().to_lowercase();
+        let active_filter = self.file_filter;
         let visible: Vec<usize> = (0..self.files.len())
-            .filter(|&i| self.files[i].rel_path.to_lowercase().contains(&filter))
+            .filter(|&i| {
+                let f = &self.files[i];
+                if !needle.is_empty() && !f.rel_path.to_lowercase().contains(&needle) {
+                    return false;
+                }
+                match active_filter {
+                    FileFilter::All => true,
+                    FileFilter::Changed => !matches!(f.status, FileStatus::Unchanged | FileStatus::Ignored),
+                    FileFilter::Selected => f.selected,
+                    FileFilter::Warnings => f.secret_warning.is_some() || f.large_file_warning,
+                }
+            })
             .collect();
+
+        if visible.is_empty() {
+            ui.weak("No files match the current filter.");
+            return;
+        }
+
         let mut clicked = None;
         let row = ui.spacing().interact_size.y;
         ScrollArea::both().auto_shrink([false; 2]).show_rows(ui, row, visible.len(), |ui, range| {
@@ -182,15 +579,32 @@ impl GitPushApp {
                 let f = &mut self.files[i];
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut f.selected, "");
-                    ui.monospace(f.status.badge());
+                    ui.label(
+                        RichText::new(f.status.badge())
+                            .monospace()
+                            .strong()
+                            .color(status_color(f.status)),
+                    );
                     let mut name = RichText::new(&f.rel_path);
                     if f.secret_warning.is_some() || f.large_file_warning {
-                        name = name.color(ui.visuals().warn_fg_color);
+                        name = name.color(COLOR_MOD);
                     } else if f.status == FileStatus::Ignored {
-                        name = name.weak();
+                        name = name.color(COLOR_MUTED);
                     }
-                    let hint = f.secret_warning.clone().unwrap_or_else(|| size(f.size_bytes));
-                    let button = Button::new(name).selected(selected).wrap_mode(egui::TextWrapMode::Extend);
+                    let hint = f
+                        .secret_warning
+                        .clone()
+                        .or_else(|| {
+                            if f.large_file_warning {
+                                Some(format!("Large file ({}) — exceeds GitHub 100 MB limit", format_size(f.size_bytes)))
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_else(|| format_size(f.size_bytes));
+                    let button = Button::new(name)
+                        .selected(selected)
+                        .wrap_mode(egui::TextWrapMode::Extend);
                     if ui.add(button).on_hover_text(hint).clicked() {
                         clicked = Some(i);
                     }
@@ -205,12 +619,26 @@ impl GitPushApp {
     }
 
     fn push_form(&mut self, ui: &mut egui::Ui) {
+        let patch_mode = self.is_patch_mode();
         ui.add_space(4.0);
-        ui.heading("Push");
+        ui.horizontal(|ui| {
+            ui.heading(if patch_mode { "Push Patch" } else { "Push Files" });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Save profile").clicked() {
+                    self.save_profile();
+                }
+            });
+        });
+
         let mut chosen = None;
         egui::ComboBox::from_id_salt("profile")
             .width(ui.available_width() - 8.0)
-            .selected_text(self.cfg.profiles.get(self.cfg.active_profile_index).map_or("Profile", |p| p.name.as_str()))
+            .selected_text(
+                self.cfg
+                    .profiles
+                    .get(self.cfg.active_profile_index)
+                    .map_or("Profile", |p| p.name.as_str()),
+            )
             .show_ui(ui, |ui| {
                 for (i, p) in self.cfg.profiles.iter().enumerate() {
                     if ui.selectable_label(self.cfg.active_profile_index == i, &p.name).clicked() {
@@ -224,166 +652,814 @@ impl GitPushApp {
             self.target_branch = p.target_branch;
             self.push_mode = p.push_mode;
         }
-        field(ui, "Remote", &mut self.remote_name);
-        field(ui, "Branch", &mut self.target_branch);
-        if self.branches.len() > 1 {
-            ui.menu_button("Choose existing branch", |ui| {
-                ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    for b in &self.branches {
-                        if ui.button(b).clicked() {
-                            self.target_branch = b.clone();
-                            ui.close_menu();
+
+        field(ui, "Remote", &mut self.remote_name, "origin");
+        field(ui, "Branch", &mut self.target_branch, "main");
+        ui.horizontal_wrapped(|ui| {
+            if self.branches.len() > 1 {
+                ui.menu_button("Pick branch", |ui| {
+                    ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        for b in &self.branches {
+                            if ui.button(b).clicked() {
+                                self.target_branch = b.clone();
+                                ui.close_menu();
+                            }
                         }
-                    }
+                    });
                 });
-            });
-        }
-        ui.label("Mode");
+            }
+            if self.push_mode == PushMode::NewBranchWithPr && ui.small_button("Auto branch").clicked() {
+                let slug = if patch_mode { "patch" } else { "update" };
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M");
+                self.target_branch = format!("{slug}/{stamp}");
+            }
+        });
+
+        ui.label(RichText::new("Mode").small().color(COLOR_MUTED));
         egui::ComboBox::from_id_salt("mode")
             .width(ui.available_width() - 8.0)
             .selected_text(self.push_mode.label())
             .show_ui(ui, |ui| {
-                for m in [PushMode::DirectPush, PushMode::NewBranchWithPr, PushMode::ForceWithLease, PushMode::ForcePush] {
+                for m in [
+                    PushMode::DirectPush,
+                    PushMode::NewBranchWithPr,
+                    PushMode::ForceWithLease,
+                    PushMode::ForcePush,
+                ] {
                     let label = m.label();
                     ui.selectable_value(&mut self.push_mode, m, label);
                 }
             });
-        field(ui, "Commit message", &mut self.commit_message);
-        if ui.button("Suggest message").clicked() {
-            let n = self.files.iter().filter(|f| f.selected).count();
-            self.commit_message = format!("chore: update {n} file(s)");
-        }
-        ui.label("Description (optional)");
-        ui.add(TextEdit::multiline(&mut self.commit_description).desired_rows(3).desired_width(f32::INFINITY));
-        field(ui, "Tag (optional)", &mut self.optional_tag);
-        ui.checkbox(&mut self.amend, "Amend last commit (needs a force mode)");
 
-        let selected: Vec<u64> = self.files.iter().filter(|f| f.selected).map(|f| f.size_bytes).collect();
-        ui.separator();
-        ui.label(format!("{} file(s), {}", selected.len(), size(selected.iter().sum())));
-        let ready = !self.busy
-            && !selected.is_empty()
-            && !self.commit_message.trim().is_empty()
-            && self.selected_repo().is_some();
+        // Patch-specific options panel.
+        if patch_mode {
+            ui.add_space(4.0);
+            egui::Frame::none()
+                .fill(BG_CARD)
+                .rounding(Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Patch Options").strong().small());
+                    ui.label(RichText::new("Target").small().color(COLOR_MUTED));
+                    egui::ComboBox::from_id_salt("patch_target")
+                        .width(ui.available_width() - 4.0)
+                        .selected_text(self.patch_target.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.patch_target,
+                                PatchTarget::RemoteClone,
+                                PatchTarget::RemoteClone.label(),
+                            );
+                            let has_local = self
+                                .project_dir
+                                .as_ref()
+                                .is_some_and(|d| git_engine::is_git_repo(d));
+                            if has_local {
+                                ui.selectable_value(
+                                    &mut self.patch_target,
+                                    PatchTarget::LocalProject,
+                                    PatchTarget::LocalProject.label(),
+                                );
+                            }
+                        });
+
+                    ui.label(RichText::new("Apply method").small().color(COLOR_MUTED));
+                    egui::ComboBox::from_id_salt("patch_method")
+                        .width(ui.available_width() - 4.0)
+                        .selected_text(self.patch_apply_method.label())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.patch_apply_method,
+                                PatchApplyMethod::ApplyAndCommit,
+                                PatchApplyMethod::ApplyAndCommit.label(),
+                            );
+                            ui.selectable_value(
+                                &mut self.patch_apply_method,
+                                PatchApplyMethod::GitAm,
+                                PatchApplyMethod::GitAm.label(),
+                            );
+                        });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Strip:").small().color(COLOR_MUTED));
+                        for p in [0u8, 1, 2, 3] {
+                            ui.selectable_value(&mut self.patch_strip_level, p, format!("-p{p}"));
+                        }
+                    });
+                    ui.checkbox(&mut self.patch_three_way, "3-way merge fallback (--3way)");
+                    ui.checkbox(&mut self.patch_ignore_ws, "Ignore whitespace");
+                    if self.patch_apply_method == PatchApplyMethod::ApplyAndCommit {
+                        ui.checkbox(&mut self.patch_reverse, "Reverse patch (-R)");
+                    }
+                });
+        }
+
+        ui.add_space(4.0);
+        // Commit message + conventional commit chips.
         ui.horizontal(|ui| {
-            if ui.add_enabled(ready, Button::new("Push")).clicked() {
-                self.trigger_push(false);
-            }
-            if ui.add_enabled(ready, Button::new("Dry run")).clicked() {
-                self.trigger_push(true);
+            ui.label(RichText::new("Commit message").small().color(COLOR_MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Suggest").clicked() {
+                    self.suggest_commit_message();
+                }
+            });
+        });
+        ui.add(
+            TextEdit::singleline(&mut self.commit_message)
+                .hint_text("feat: describe your change")
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for prefix in ["feat", "fix", "chore", "refactor", "docs"] {
+                if ui.small_button(prefix).clicked() {
+                    self.apply_commit_prefix(prefix);
+                }
             }
         });
-        if !ready && !self.busy {
-            ui.weak("Needs a repository, selected files and a commit message.");
+
+        ui.label(RichText::new("Description (optional)").small().color(COLOR_MUTED));
+        ui.add(
+            TextEdit::multiline(&mut self.commit_description)
+                .desired_rows(3)
+                .hint_text("Additional commit context...")
+                .desired_width(f32::INFINITY),
+        );
+        field(ui, "Tag (optional)", &mut self.optional_tag, "v1.0.0");
+        if !patch_mode || self.patch_apply_method == PatchApplyMethod::ApplyAndCommit {
+            ui.checkbox(&mut self.amend, "Amend last commit (needs force)");
         }
+
         ui.separator();
+
+        if patch_mode {
+            let total_adds: usize = self.loaded_patches.iter().map(|p| p.total_additions).sum();
+            let total_dels: usize = self.loaded_patches.iter().map(|p| p.total_deletions).sum();
+            let total_files: usize = self.loaded_patches.iter().map(|p| p.files.len()).sum();
+            let has_secret = self.loaded_patches.iter().any(|p| p.secret_warning.is_some());
+
+            ui.horizontal(|ui| {
+                ui.label(format!("{} patch(es), {total_files} file(s)", self.loaded_patches.len()));
+                ui.label(RichText::new(format!("+{total_adds}")).color(COLOR_ADD).small());
+                ui.label(RichText::new(format!("-{total_dels}")).color(COLOR_DEL).small());
+            });
+            if has_secret {
+                egui::Frame::none()
+                    .fill(BG_WARN)
+                    .rounding(Rounding::same(5.0))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Warning: possible secret detected in patch lines").color(COLOR_MOD).small());
+                    });
+            }
+
+            let needs_msg = self.patch_apply_method == PatchApplyMethod::ApplyAndCommit;
+            let has_repo = self.selected_repo().is_some();
+            let has_token = self.active_token.is_some();
+            let has_msg = !self.commit_message.trim().is_empty();
+            let ready = !self.busy && has_repo && has_token && (!needs_msg || has_msg);
+
+            ui.horizontal(|ui| {
+                let push_btn = Button::new(RichText::new("Push patch").strong().color(Color32::WHITE))
+                    .fill(if ready { ACCENT_GREEN } else { Color32::from_rgb(55, 62, 71) });
+                if ui.add_enabled(ready, push_btn).on_hover_text("Apply & push (Ctrl+Enter)").clicked() {
+                    self.trigger_patch_push(false, false);
+                }
+                if ui
+                    .add_enabled(ready, Button::new("Check"))
+                    .on_hover_text("Dry run with git apply --check (Ctrl+Shift+D)")
+                    .clicked()
+                {
+                    self.trigger_patch_push(true, false);
+                }
+            });
+
+            let has_local_git = self
+                .project_dir
+                .as_ref()
+                .is_some_and(|d| git_engine::is_git_repo(d));
+            if has_local_git {
+                if ui
+                    .add_enabled(!self.busy, Button::new("Apply to local repo only"))
+                    .on_hover_text("Apply patch to the loaded local project without pushing")
+                    .clicked()
+                {
+                    self.trigger_patch_push(false, true);
+                }
+            }
+
+            if !ready && !self.busy {
+                let mut missing = Vec::new();
+                if !has_token {
+                    missing.push("GitHub token");
+                }
+                if !has_repo {
+                    missing.push("repository");
+                }
+                if needs_msg && !has_msg {
+                    missing.push("commit message");
+                }
+                ui.weak(format!("Missing: {}", missing.join(", ")));
+            }
+        } else {
+            let selected_sizes: Vec<u64> = self
+                .files
+                .iter()
+                .filter(|f| f.selected)
+                .map(|f| f.size_bytes)
+                .collect();
+            let warn_selected = self
+                .files
+                .iter()
+                .filter(|f| f.selected && (f.secret_warning.is_some() || f.large_file_warning))
+                .count();
+
+            ui.label(format!(
+                "{} file(s), {}",
+                selected_sizes.len(),
+                format_size(selected_sizes.iter().sum())
+            ));
+            if warn_selected > 0 {
+                egui::Frame::none()
+                    .fill(BG_WARN)
+                    .rounding(Rounding::same(5.0))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("{warn_selected} selected file(s) have warnings"))
+                                .color(COLOR_MOD)
+                                .small(),
+                        );
+                    });
+            }
+
+            let has_repo = self.selected_repo().is_some();
+            let has_files = !selected_sizes.is_empty();
+            let has_msg = !self.commit_message.trim().is_empty();
+            let has_token = self.active_token.is_some();
+            let ready = !self.busy && has_files && has_msg && has_repo && has_token;
+
+            ui.horizontal(|ui| {
+                let push_btn = Button::new(RichText::new("Push").strong().color(Color32::WHITE))
+                    .fill(if ready { ACCENT_GREEN } else { Color32::from_rgb(55, 62, 71) });
+                if ui.add_enabled(ready, push_btn).on_hover_text("Commit & push (Ctrl+Enter)").clicked() {
+                    self.trigger_push(false);
+                }
+                if ui
+                    .add_enabled(ready, Button::new("Dry run"))
+                    .on_hover_text("Verify access & branch without modifying (Ctrl+Shift+D)")
+                    .clicked()
+                {
+                    self.trigger_push(true);
+                }
+            });
+
+            if !ready && !self.busy {
+                let mut missing = Vec::new();
+                if !has_token {
+                    missing.push("GitHub token");
+                }
+                if !has_repo {
+                    missing.push("repository");
+                }
+                if !has_files {
+                    missing.push("selected files");
+                }
+                if !has_msg {
+                    missing.push("commit message");
+                }
+                ui.weak(format!("Missing: {}", missing.join(", ")));
+            }
+        }
+
+        ui.separator();
+        ui.label(RichText::new("Local Sync").small().color(COLOR_MUTED));
         ui.add_enabled_ui(!self.busy && self.project_dir.is_some(), |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (label, op) in [("Fetch", "fetch"), ("Pull", "pull"), ("Stash", "stash"), ("Pop stash", "pop")] {
+                for (label, op) in [
+                    ("Fetch", "fetch"),
+                    ("Pull", "pull"),
+                    ("Stash", "stash"),
+                    ("Pop stash", "pop"),
+                ] {
                     if ui.button(label).clicked() {
                         self.run_sync_op(op);
                     }
                 }
             });
         });
-        if ui.button("Save profile").clicked() {
-            self.save_profile();
-        }
+
+        ui.add_space(6.0);
+        ui.weak(RichText::new("Shortcuts: Ctrl+Enter Push · Ctrl+O Folder · Ctrl+Shift+P Patch · Ctrl+R Rescan · Ctrl+L Log").small());
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            let patch_tab_label = if self.loaded_patches.is_empty() {
+                "Patch".to_string()
+            } else {
+                format!("Patch ({})", self.loaded_patches.len())
+            };
             for (tab, label) in [
-                (CenterTab::Preview, "Preview"),
-                (CenterTab::Diff, "Diff"),
-                (CenterTab::History, "History"),
-                (CenterTab::Release, "PR & Release"),
-                (CenterTab::NewRepo, "New repo"),
+                (CenterTab::Preview, "Preview".to_string()),
+                (CenterTab::Diff, "Diff".to_string()),
+                (CenterTab::Patch, patch_tab_label),
+                (CenterTab::History, "History".to_string()),
+                (CenterTab::Release, "PR & Release".to_string()),
+                (CenterTab::NewRepo, "New repo".to_string()),
             ] {
                 ui.selectable_value(&mut self.active_tab, tab, label);
             }
         });
         ui.separator();
         let has_repo = self.selected_repo().map(|r| r.full_name.clone());
-        ScrollArea::both().id_salt(self.active_tab as u8).auto_shrink([false; 2]).show(ui, |ui| match self.active_tab {
-            CenterTab::Preview => {
-                if self.selected_file_idx.is_none() {
-                    ui.label("Open a project to preview files.");
-                } else {
-                    let mut text = self.preview_text.as_str();
-                    ui.add(TextEdit::multiline(&mut text).code_editor().desired_width(f32::INFINITY));
-                }
-            }
-            CenterTab::Diff => {
-                if self.diff_text.is_empty() {
-                    ui.label("No diff. New files and unchanged files have none.");
-                }
-                for line in self.diff_text.lines().take(3000) {
-                    let text = RichText::new(line).monospace();
-                    ui.label(match line.chars().next() {
-                        Some('+') => text.color(Color32::from_rgb(40, 160, 70)),
-                        Some('-') => text.color(Color32::from_rgb(210, 70, 70)),
-                        _ => text,
+
+        match self.active_tab {
+            CenterTab::Patch => self.patch_tab(ui),
+            CenterTab::History => self.history_tab(ui),
+            _ => {
+                ScrollArea::both()
+                    .id_salt(self.active_tab as u8)
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| match self.active_tab {
+                        CenterTab::Preview => {
+                            if self.selected_file_idx.is_none() {
+                                ui.add_space(12.0);
+                                ui.weak("Open a project or drop files to preview contents.");
+                            } else {
+                                if let Some(idx) = self.selected_file_idx {
+                                    if let Some(f) = self.files.get(idx) {
+                                        ui.horizontal(|ui| {
+                                            ui.strong(&f.rel_path);
+                                            ui.weak(format_size(f.size_bytes));
+                                            if ui.small_button("Copy").clicked() {
+                                                ui.copy_text(self.preview_text.clone());
+                                            }
+                                        });
+                                        ui.separator();
+                                    }
+                                }
+                                let mut text = self.preview_text.as_str();
+                                ui.add(
+                                    TextEdit::multiline(&mut text)
+                                        .code_editor()
+                                        .desired_width(f32::INFINITY),
+                                );
+                            }
+                        }
+                        CenterTab::Diff => {
+                            ui.horizontal(|ui| {
+                                if self.project_dir.is_some() {
+                                    if ui.button("Export repo diff as .patch").clicked() {
+                                        self.export_diff_patch();
+                                    }
+                                }
+                                if !self.diff_text.is_empty() && ui.button("Copy diff").clicked() {
+                                    ui.copy_text(self.diff_text.clone());
+                                }
+                            });
+                            ui.separator();
+                            if self.diff_text.is_empty() {
+                                ui.weak("No diff for the selected file. New and unchanged files have none.");
+                            } else {
+                                render_diff_lines(ui, &self.diff_text, 4000);
+                            }
+                        }
+                        CenterTab::History => {}
+                        CenterTab::Release => {
+                            ui.heading("Pull Request");
+                            ui.label(format!("Head branch: {}", self.target_branch));
+                            field(ui, "Base branch", &mut self.pr_base, "main");
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Title").small().color(COLOR_MUTED));
+                                if !self.commit_message.trim().is_empty() && ui.small_button("Use commit msg").clicked() {
+                                    self.pr_title = self.commit_message.trim().to_string();
+                                }
+                            });
+                            ui.add(TextEdit::singleline(&mut self.pr_title).desired_width(f32::INFINITY));
+                            ui.label(RichText::new("Body").small().color(COLOR_MUTED));
+                            ui.add(TextEdit::multiline(&mut self.pr_body).desired_rows(4).desired_width(f32::INFINITY));
+                            let ok = !self.busy && has_repo.is_some() && !self.pr_title.trim().is_empty();
+                            if ui.add_enabled(ok, Button::new("Create pull request")).clicked() {
+                                let (repo, title, head, base, body) = (
+                                    has_repo.clone().unwrap_or_default(),
+                                    self.pr_title.trim().to_string(),
+                                    self.target_branch.trim().to_string(),
+                                    self.pr_base.trim().to_string(),
+                                    self.pr_body.clone(),
+                                );
+                                self.spawn_api(move |t| {
+                                    github_api::create_pull_request(t, &repo, &title, &head, &base, &body)
+                                        .map(WorkerEvent::PrCreated)
+                                });
+                                self.console_open = true;
+                            }
+                            ui.separator();
+                            ui.heading("Release");
+                            field(ui, "Tag (e.g. v0.1.0)", &mut self.rel_tag, "v0.1.0");
+                            field(ui, "Name", &mut self.rel_name, "Release v0.1.0");
+                            ui.label(RichText::new("Notes").small().color(COLOR_MUTED));
+                            ui.add(TextEdit::multiline(&mut self.rel_notes).desired_rows(4).desired_width(f32::INFINITY));
+                            let ok = !self.busy && has_repo.is_some() && !self.rel_tag.trim().is_empty();
+                            if ui.add_enabled(ok, Button::new("Publish release")).clicked() {
+                                let (repo, tag, name, notes) = (
+                                    has_repo.clone().unwrap_or_default(),
+                                    self.rel_tag.clone(),
+                                    self.rel_name.clone(),
+                                    self.rel_notes.clone(),
+                                );
+                                self.spawn_api(move |t| {
+                                    github_api::create_release(t, &repo, &tag, &name, &notes)
+                                        .map(WorkerEvent::ReleaseCreated)
+                                });
+                                self.console_open = true;
+                            }
+                        }
+                        CenterTab::NewRepo => {
+                            ui.heading("Create GitHub Repository");
+                            field(ui, "Name", &mut self.new_repo_name, "my-new-repo");
+                            field(ui, "Description", &mut self.new_repo_desc, "Optional description");
+                            ui.checkbox(&mut self.new_repo_private, "Private repository");
+                            let ok = !self.busy && !self.new_repo_name.trim().is_empty();
+                            if ui.add_enabled(ok, Button::new("Create repository")).clicked() {
+                                let (name, desc, private) = (
+                                    self.new_repo_name.clone(),
+                                    self.new_repo_desc.clone(),
+                                    self.new_repo_private,
+                                );
+                                self.spawn_api(move |t| {
+                                    github_api::create_repo(t, &name, &desc, private)
+                                        .map(WorkerEvent::RepoCreated)
+                                });
+                                self.console_open = true;
+                            }
+                        }
+                        CenterTab::Patch => {}
                     });
-                }
             }
-            CenterTab::History => {
-                if ui.button("Reload").clicked() {
-                    self.refresh_history();
+        }
+    }
+
+    fn patch_tab(&mut self, ui: &mut egui::Ui) {
+        if self.loaded_patches.is_empty() {
+            ui.add_space(20.0);
+            ui.vertical_centered(|ui| {
+                ui.heading("Patch File Pusher");
+                ui.add_space(4.0);
+                ui.weak("Load one or more .patch or .diff files (including git format-patch mbox files).");
+                ui.weak("Apply them directly to a GitHub repository (via temp shallow clone) or your local repo.");
+                ui.add_space(10.0);
+                if ui
+                    .add(Button::new(RichText::new("Open .patch / .diff file").strong().color(Color32::WHITE)).fill(ACCENT))
+                    .clicked()
+                {
+                    if let Some(files) = rfd::FileDialog::new()
+                        .add_filter("Patch / Diff", &["patch", "diff"])
+                        .pick_files()
+                    {
+                        self.load_patch_files(files);
+                    }
                 }
-                ui.monospace(&self.history_text);
-            }
-            CenterTab::Release => {
-                ui.heading("Pull request");
-                ui.label(format!("From branch: {}", self.target_branch));
-                field(ui, "Into branch", &mut self.pr_base);
-                field(ui, "Title", &mut self.pr_title);
-                field(ui, "Body", &mut self.pr_body);
-                let ok = !self.busy && has_repo.is_some() && !self.pr_title.trim().is_empty();
-                if ui.add_enabled(ok, Button::new("Create pull request")).clicked() {
-                    let (repo, title, head, base, body) = (
-                        has_repo.clone().unwrap_or_default(),
-                        self.pr_title.trim().to_string(),
-                        self.target_branch.trim().to_string(),
-                        self.pr_base.trim().to_string(),
-                        self.pr_body.clone(),
-                    );
-                    self.spawn_api(move |t| {
-                        github_api::create_pull_request(t, &repo, &title, &head, &base, &body).map(WorkerEvent::PrCreated)
+            });
+            return;
+        }
+
+        let idx = self
+            .selected_patch_idx
+            .unwrap_or(0)
+            .min(self.loaded_patches.len().saturating_sub(1));
+        self.selected_patch_idx = Some(idx);
+
+        // Header actions & patch selector.
+        let mut add_more = false;
+        let mut clear = false;
+        let mut copy_raw: Option<String> = None;
+        let mut use_subject = false;
+        ui.horizontal_wrapped(|ui| {
+            if self.loaded_patches.len() > 1 {
+                egui::ComboBox::from_id_salt("patch_sel")
+                    .selected_text(&self.loaded_patches[idx].file_name)
+                    .show_ui(ui, |ui| {
+                        for (i, p) in self.loaded_patches.iter().enumerate() {
+                            ui.selectable_value(&mut self.selected_patch_idx, Some(i), &p.file_name);
+                        }
                     });
-                    self.console_open = true;
-                }
-                ui.separator();
-                ui.heading("Release");
-                field(ui, "Tag (e.g. v0.1.0)", &mut self.rel_tag);
-                field(ui, "Name", &mut self.rel_name);
-                field(ui, "Notes", &mut self.rel_notes);
-                let ok = !self.busy && has_repo.is_some() && !self.rel_tag.trim().is_empty();
-                if ui.add_enabled(ok, Button::new("Publish release")).clicked() {
-                    let (repo, tag, name, notes) = (
-                        has_repo.clone().unwrap_or_default(),
-                        self.rel_tag.clone(),
-                        self.rel_name.clone(),
-                        self.rel_notes.clone(),
-                    );
-                    self.spawn_api(move |t| {
-                        github_api::create_release(t, &repo, &tag, &name, &notes).map(WorkerEvent::ReleaseCreated)
-                    });
-                    self.console_open = true;
-                }
+            } else {
+                ui.strong(&self.loaded_patches[idx].file_name);
             }
-            CenterTab::NewRepo => {
-                field(ui, "Name", &mut self.new_repo_name);
-                field(ui, "Description", &mut self.new_repo_desc);
-                ui.checkbox(&mut self.new_repo_private, "Private");
-                let ok = !self.busy && !self.new_repo_name.trim().is_empty();
-                if ui.add_enabled(ok, Button::new("Create repository")).clicked() {
-                    let (name, desc, private) = (self.new_repo_name.clone(), self.new_repo_desc.clone(), self.new_repo_private);
-                    self.spawn_api(move |t| github_api::create_repo(t, &name, &desc, private).map(WorkerEvent::RepoCreated));
-                    self.console_open = true;
-                }
+
+            let kind = if self.loaded_patches[idx].is_mbox {
+                format!("format-patch ({} commit)", self.loaded_patches[idx].commit_count)
+            } else {
+                "unified diff".to_string()
+            };
+            ui.label(RichText::new(kind).small().color(COLOR_HUNK));
+            ui.label(RichText::new(format!("+{}", self.loaded_patches[idx].total_additions)).color(COLOR_ADD));
+            ui.label(RichText::new(format!("-{}", self.loaded_patches[idx].total_deletions)).color(COLOR_DEL));
+            ui.weak(format_size(self.loaded_patches[idx].size_bytes));
+
+            if ui.small_button("Use subject as msg").clicked() {
+                use_subject = true;
+            }
+            if ui.small_button("Copy patch").clicked() {
+                copy_raw = Some(self.loaded_patches[idx].raw_content.clone());
+            }
+            if ui.small_button("Open another").clicked() {
+                add_more = true;
+            }
+            if ui.small_button("Clear").clicked() {
+                clear = true;
             }
         });
+
+        if use_subject {
+            let p = &self.loaded_patches[idx];
+            self.commit_message = p.suggested_commit_message();
+            if let Some(desc) = &p.description {
+                self.commit_description = desc.clone();
+            }
+        }
+        if let Some(raw) = copy_raw {
+            ui.copy_text(raw);
+        }
+        if clear {
+            self.clear_patches();
+            return;
+        }
+        if add_more {
+            if let Some(files) = rfd::FileDialog::new()
+                .add_filter("Patch / Diff", &["patch", "diff"])
+                .pick_files()
+            {
+                self.load_patch_files(files);
+                return;
+            }
+        }
+
+        let patch = &self.loaded_patches[idx];
+
+        // Metadata card.
+        if patch.subject.is_some() || patch.author.is_some() || patch.secret_warning.is_some() {
+            ui.add_space(4.0);
+            egui::Frame::none()
+                .fill(BG_CARD)
+                .rounding(Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    if let Some(ref subj) = patch.subject {
+                        ui.label(RichText::new(format!("Subject: {subj}")).strong());
+                    }
+                    if let Some(ref auth) = patch.author {
+                        ui.label(RichText::new(format!("Author: {auth}")).small().color(COLOR_MUTED));
+                    }
+                    if let Some(ref warn) = patch.secret_warning {
+                        ui.label(RichText::new(format!("Security warning: {warn}")).color(COLOR_MOD).small());
+                    }
+                });
+        }
+
+        // Touched files summary.
+        if !patch.files.is_empty() {
+            ui.add_space(4.0);
+            egui::CollapsingHeader::new(format!("Affected files ({})", patch.files.len()))
+                .default_open(patch.files.len() <= 8)
+                .show(ui, |ui| {
+                    for f in &patch.files {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(f.change_type.badge())
+                                    .monospace()
+                                    .strong()
+                                    .color(patch_change_color(f.change_type)),
+                            );
+                            ui.monospace(&f.path);
+                            ui.label(RichText::new(format!("+{}", f.additions)).color(COLOR_ADD).small());
+                            ui.label(RichText::new(format!("-{}", f.deletions)).color(COLOR_DEL).small());
+                        });
+                    }
+                });
+        }
+
+        ui.separator();
+        ScrollArea::both()
+            .id_salt("patch_diff_scroll")
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                render_diff_lines(ui, &patch.raw_content, 5000);
+            });
+    }
+
+    fn history_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Reload").on_hover_text("Reload commit history").clicked() {
+                self.refresh_history();
+            }
+            if !self.commits.is_empty() {
+                ui.weak(format!("{} recent commit(s)", self.commits.len()));
+            }
+        });
+        ui.separator();
+
+        if self.commits.is_empty() {
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| {
+                ui.weak("No commits found. Open a git repository with commit history.");
+            });
+            return;
+        }
+
+        let total_w = ui.available_width();
+        let list_w = (total_w * 0.40).clamp(210.0, 360.0);
+        let mut clicked_commit: Option<usize> = None;
+        let mut export_target: Option<(String, String)> = None;
+        let mut load_patch_target: Option<(String, String)> = None;
+        let mut copy_text_val: Option<String> = None;
+
+        ui.horizontal_top(|ui| {
+            // Left column: clickable commit list
+            ui.allocate_ui_with_layout(
+                egui::vec2(list_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("commits_list_scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for (i, c) in self.commits.iter().enumerate() {
+                                let is_sel = self.selected_commit_idx == Some(i);
+                                let fill = if is_sel {
+                                    Color32::from_rgb(38, 62, 92)
+                                } else {
+                                    BG_CARD
+                                };
+                                let stroke = if is_sel {
+                                    Stroke::new(1.0, ACCENT)
+                                } else {
+                                    Stroke::new(1.0, Color32::from_rgb(44, 51, 60))
+                                };
+                                let resp = egui::Frame::none()
+                                    .fill(fill)
+                                    .rounding(Rounding::same(5.0))
+                                    .stroke(stroke)
+                                    .inner_margin(egui::Margin::same(7.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(&c.short_sha)
+                                                    .monospace()
+                                                    .small()
+                                                    .color(COLOR_HUNK),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(RichText::new(&c.date).small().color(COLOR_MUTED));
+                                                },
+                                            );
+                                        });
+                                        ui.add(
+                                            egui::Label::new(RichText::new(&c.subject).strong().small())
+                                                .truncate(),
+                                        );
+                                        ui.label(RichText::new(&c.author).small().color(COLOR_MUTED));
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click());
+                                if resp.clicked() {
+                                    clicked_commit = Some(i);
+                                }
+                                ui.add_space(4.0);
+                            }
+                        });
+                },
+            );
+
+            ui.separator();
+
+            // Right column: selected commit detail & patch export
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), ui.available_height()),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    let Some(sel_idx) = self.selected_commit_idx else {
+                        ui.weak("Select a commit to inspect its files and diff.");
+                        return;
+                    };
+                    let Some(commit) = self.commits.get(sel_idx) else {
+                        return;
+                    };
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&commit.short_sha).monospace().strong().color(COLOR_HUNK));
+                        if ui
+                            .add(
+                                Button::new(RichText::new("Export as .patch").strong().color(Color32::WHITE))
+                                    .fill(ACCENT),
+                            )
+                            .on_hover_text("Save this commit as a git format-patch file")
+                            .clicked()
+                        {
+                            export_target = Some((commit.full_sha.clone(), commit.short_sha.clone()));
+                        }
+                        if ui
+                            .button("Load in Patch tab")
+                            .on_hover_text("Open this commit as a patch ready to apply/push elsewhere")
+                            .clicked()
+                        {
+                            load_patch_target = Some((commit.full_sha.clone(), commit.short_sha.clone()));
+                        }
+                        if ui.small_button("Copy SHA").clicked() {
+                            copy_text_val = Some(commit.full_sha.clone());
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    egui::Frame::none()
+                        .fill(BG_CARD)
+                        .rounding(Rounding::same(6.0))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(&commit.subject).strong());
+                            ui.label(
+                                RichText::new(format!("{} <{}>  ·  {}", commit.author, commit.email, commit.date))
+                                    .small()
+                                    .color(COLOR_MUTED),
+                            );
+                            if let Some(ref detail) = self.commit_detail {
+                                let extra_body = detail
+                                    .body
+                                    .lines()
+                                    .skip(1)
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                                    .trim()
+                                    .to_string();
+                                if !extra_body.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(extra_body).small());
+                                }
+                            }
+                        });
+
+                    if self.commit_detail_loading {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.weak("Loading commit details...");
+                        });
+                        return;
+                    }
+
+                    if let Some(ref detail) = self.commit_detail {
+                        if !detail.files.is_empty() {
+                            ui.add_space(4.0);
+                            egui::CollapsingHeader::new(format!("Changed files ({})", detail.files.len()))
+                                .default_open(detail.files.len() <= 8)
+                                .show(ui, |ui| {
+                                    for (badge, path) in &detail.files {
+                                        let color = match badge.chars().next() {
+                                            Some('A') => COLOR_ADD,
+                                            Some('D') => COLOR_DEL,
+                                            Some('R') => COLOR_NEW,
+                                            _ => COLOR_MOD,
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(badge).monospace().strong().color(color));
+                                            ui.monospace(path);
+                                        });
+                                    }
+                                });
+                        }
+
+                        ui.separator();
+                        ScrollArea::both()
+                            .id_salt("commit_diff_scroll")
+                            .auto_shrink([false; 2])
+                            .show(ui, |ui| {
+                                if detail.diff.trim().is_empty() {
+                                    ui.weak("No diff content for this commit.");
+                                } else {
+                                    render_diff_lines(ui, &detail.diff, 4000);
+                                }
+                            });
+                    }
+                },
+            );
+        });
+
+        if let Some(val) = copy_text_val {
+            ui.copy_text(val);
+        }
+        if let Some(idx) = clicked_commit {
+            self.select_commit(idx);
+        }
+        if let Some((sha, short_sha)) = export_target {
+            self.export_commit_as_patch(&sha, &short_sha);
+        }
+        if let Some((sha, short_sha)) = load_patch_target {
+            self.load_commit_into_patch_tab(&sha, &short_sha);
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -392,27 +1468,75 @@ impl GitPushApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(360.0)
+            .default_width(380.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("GitHub token");
-                ui.add(TextEdit::singleline(&mut self.token_input).password(true).desired_width(f32::INFINITY));
+                if !self.cfg.accounts.is_empty() {
+                    ui.label(RichText::new("Connected Accounts").strong().small());
+                    let mut switch_id: Option<String> = None;
+                    let mut remove_id: Option<String> = None;
+                    for acc in &self.cfg.accounts {
+                        let is_active = self.active_account_id.as_deref() == Some(acc.id.as_str());
+                        egui::Frame::none()
+                            .fill(BG_CARD)
+                            .rounding(Rounding::same(5.0))
+                            .stroke(if is_active {
+                                Stroke::new(1.0, ACCENT)
+                            } else {
+                                Stroke::NONE
+                            })
+                            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("@{}", acc.username)).strong());
+                                    if is_active {
+                                        ui.label(RichText::new("Active").small().color(COLOR_ADD));
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui.small_button("Remove").clicked() {
+                                            remove_id = Some(acc.id.clone());
+                                        }
+                                        if !is_active && ui.small_button("Switch").clicked() {
+                                            switch_id = Some(acc.id.clone());
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                    if let Some(id) = switch_id {
+                        self.switch_account(&id);
+                    }
+                    if let Some(id) = remove_id {
+                        self.remove_account(&id);
+                    }
+                    ui.add_space(6.0);
+                    ui.separator();
+                }
+
+                ui.label(RichText::new("Add / Update GitHub Account (OS Keychain)").small().color(COLOR_MUTED));
+                ui.add(
+                    TextEdit::singleline(&mut self.token_input)
+                        .password(true)
+                        .hint_text("ghp_... or github_pat_...")
+                        .desired_width(f32::INFINITY),
+                );
                 ui.horizontal(|ui| {
                     let ok = !self.busy && !self.token_input.trim().is_empty();
-                    if ui.add_enabled(ok, Button::new("Connect")).clicked() {
+                    if ui.add_enabled(ok, Button::new("Add / Connect")).clicked() {
                         self.connect();
                     }
-                    if !self.cfg.accounts.is_empty() && ui.button("Disconnect").clicked() {
+                    if !self.cfg.accounts.is_empty() && ui.button("Disconnect active").clicked() {
                         self.disconnect();
                     }
                 });
                 ui.label(&self.token_status);
                 ui.separator();
-                field(ui, "Author name", &mut self.cfg.default_author_name);
-                field(ui, "Author email", &mut self.cfg.default_author_email);
-                field(ui, "Default branch", &mut self.cfg.default_branch);
-                ui.checkbox(&mut self.cfg.flatten_zip_root, "Remove the single top folder in a ZIP");
-                ui.checkbox(&mut self.cfg.scan_secrets_before_push, "Scan for secrets (applies on rescan)");
+                field(ui, "Author name", &mut self.cfg.default_author_name, "Optional override");
+                field(ui, "Author email", &mut self.cfg.default_author_email, "Optional override");
+                field(ui, "Default branch", &mut self.cfg.default_branch, "main");
+                ui.checkbox(&mut self.cfg.flatten_zip_root, "Remove single top folder in ZIP");
+                ui.checkbox(&mut self.cfg.scan_secrets_before_push, "Scan files & patches for secrets");
+                ui.add_space(4.0);
                 if ui.button("Save").clicked() {
                     self.save();
                 }
