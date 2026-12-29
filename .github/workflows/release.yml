@@ -164,8 +164,9 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [prepare, build]
-    # Publish whatever succeeded when at least one platform built; fail if all failed.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'failure') }}
+    # Publish whatever succeeded, even if a job got no runner (result 'cancelled').
+    # The asset check below fails the job when nothing was built.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all release packages
