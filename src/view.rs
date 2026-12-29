@@ -74,10 +74,10 @@ fn render_diff_lines(ui: &mut egui::Ui, content: &str, max_lines: usize) {
 
         if let Some(fill) = bg {
             egui::Frame::none().fill(fill).inner_margin(egui::Margin::symmetric(4.0, 0.5)).show(ui, |ui| {
-                ui.add(egui::Label::new(text).extend());
+                ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
             });
         } else {
-            ui.add(egui::Label::new(text).extend());
+            ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
         }
     }
 }
@@ -362,7 +362,7 @@ impl GitPushApp {
                         .map(|e| format!("{}  {}", e.timestamp.format("%H:%M:%S"), e.message))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    ui.copy_text(all);
+                    ui.ctx().copy_text(all);
                 }
                 if ui.button("Clear").clicked() {
                     self.logs.clear();
@@ -370,7 +370,7 @@ impl GitPushApp {
             }
             if let Some(url) = self.last_url.clone() {
                 if ui.button("Copy last URL").on_hover_text(&url).clicked() {
-                    ui.copy_text(url);
+                    ui.ctx().copy_text(url);
                 }
             }
             if let Some(last) = self.logs.last() {
@@ -992,7 +992,7 @@ impl GitPushApp {
                                             ui.strong(&f.rel_path);
                                             ui.weak(format_size(f.size_bytes));
                                             if ui.small_button("Copy").clicked() {
-                                                ui.copy_text(self.preview_text.clone());
+                                                ui.ctx().copy_text(self.preview_text.clone());
                                             }
                                         });
                                         ui.separator();
@@ -1014,7 +1014,7 @@ impl GitPushApp {
                                     }
                                 }
                                 if !self.diff_text.is_empty() && ui.button("Copy diff").clicked() {
-                                    ui.copy_text(self.diff_text.clone());
+                                    ui.ctx().copy_text(self.diff_text.clone());
                                 }
                             });
                             ui.separator();
@@ -1179,7 +1179,7 @@ impl GitPushApp {
             }
         }
         if let Some(raw) = copy_raw {
-            ui.copy_text(raw);
+            ui.ctx().copy_text(raw);
         }
         if clear {
             self.clear_patches();
@@ -1449,7 +1449,7 @@ impl GitPushApp {
         });
 
         if let Some(val) = copy_text_val {
-            ui.copy_text(val);
+            ui.ctx().copy_text(val);
         }
         if let Some(idx) = clicked_commit {
             self.select_commit(idx);

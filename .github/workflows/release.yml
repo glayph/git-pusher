@@ -17,6 +17,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   prepare:
     name: Determine Release Version
@@ -32,11 +36,15 @@ jobs:
       - name: Calculate next version tag
         id: ver
         shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref }}
         run: |
-          if [[ -n "${{ github.event.inputs.version }}" ]]; then
-            NEXT_TAG="${{ github.event.inputs.version }}"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            NEXT_TAG="${GITHUB_REF#refs/tags/}"
+          set -euo pipefail
+          if [[ -n "$INPUT_VERSION" ]]; then
+            NEXT_TAG="${INPUT_VERSION}"
+          elif [[ "$REF_NAME" == refs/tags/v* ]]; then
+            NEXT_TAG="${REF_NAME#refs/tags/}"
           else
             git fetch --tags --force
             LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1 || true)
@@ -45,11 +53,13 @@ jobs:
               NEXT_TAG="v${BASE_VER}"
             else
               CLEAN="${LATEST_TAG#v}"
+              # Strip any pre-release/build suffix (e.g. -rc.1, +meta) before numeric bump.
+              CLEAN="${CLEAN%%[-+]*}"
               IFS='.' read -r MAJOR MINOR PATCH <<< "$CLEAN"
-              MAJOR="${MAJOR:-0}"
-              MINOR="${MINOR:-1}"
-              PATCH="${PATCH:-0}"
-              PATCH=$((PATCH + 1))
+              MAJOR="${MAJOR//[^0-9]/}"; MAJOR="${MAJOR:-0}"
+              MINOR="${MINOR//[^0-9]/}"; MINOR="${MINOR:-1}"
+              PATCH="${PATCH//[^0-9]/}"; PATCH="${PATCH:-0}"
+              PATCH=$((10#$PATCH + 1))
               NEXT_TAG="v${MAJOR}.${MINOR}.${PATCH}"
             fi
           fi
@@ -85,6 +95,9 @@ jobs:
             bin_name: gitpush-studio
             archive_name: gitpush-studio-macos-x64.tar.gz
 
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -93,7 +106,14 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev \
+            libgl1-mesa-dev \
+            libfontconfig1-dev \
             libxcb-render0-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
@@ -141,9 +161,8 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [prepare, build]
-    # One unavailable runner (e.g. a macOS queue timeout) must not block the release:
-    # publish whatever was built. Missing packages can be added by re-running failed jobs.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    # Publish whatever succeeded when at least one platform built; fail if all failed.
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'failure') }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all release packages
@@ -152,8 +171,15 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: List packaged assets
-        run: ls -lh release-assets
+      - name: Verify packaged assets exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -d release-assets ]] || [[ -z "$(ls -A release-assets)" ]]; then
+            echo "Error: No build artifacts were produced."
+            exit 1
+          fi
+          ls -lh release-assets
 
       - name: Create & publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -162,6 +188,6 @@ jobs:
           name: "GitPush Studio ${{ needs.prepare.outputs.version }}"
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
-          make_latest: true
+          make_latest: "true"
           files: |
             release-assets/*
