@@ -1308,10 +1308,14 @@ impl GitPushApp {
                                 ui.weak("Open a project or drop files to preview contents.");
                             } else {
                                 if let Some(idx) = self.selected_file_idx {
-                                    if let Some(f) = self.files.get(idx) {
+                                    if let Some((rel_path, size_bytes)) = self
+                                        .files
+                                        .get(idx)
+                                        .map(|f| (f.rel_path.clone(), f.size_bytes))
+                                    {
                                         ui.horizontal(|ui| {
-                                            ui.strong(&f.rel_path);
-                                            ui.weak(format_size(f.size_bytes));
+                                            ui.strong(&rel_path);
+                                            ui.weak(format_size(size_bytes));
                                             if ui.small_button("Edit").on_hover_text("Open in IDE Editor tab").clicked() {
                                                 self.open_local_file_in_editor(idx);
                                             }

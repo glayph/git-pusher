@@ -224,13 +224,17 @@ pub fn render_repo_control(
 
             if has_local_git {
                 if let Some(a) = render_branches_section(ui, state, branches, busy) {
-                    action = action.or(Some(a));
+                    if action.is_none() {
+                        action = Some(a);
+                    }
                 }
                 ui.add_space(12.0);
 
                 if !stashes.is_empty() {
                     if let Some(a) = render_stashes_section(ui, stashes, busy) {
-                        action = action.or(Some(a));
+                        if action.is_none() {
+                        action = Some(a);
+                    }
                     }
                     ui.add_space(12.0);
                 }
@@ -238,7 +242,9 @@ pub fn render_repo_control(
 
             if has_repo {
                 if let Some(a) = render_workflows_section(ui, workflows, busy) {
-                    action = action.or(Some(a));
+                    if action.is_none() {
+                        action = Some(a);
+                    }
                 }
                 ui.add_space(12.0);
             }
