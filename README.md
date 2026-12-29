@@ -1,50 +1,164 @@
-# GitPush Studio (Pure Rust)
+# GitPush Studio
 
-একটি মিনিমালিস্টিক, দ্রুত এবং ফ্রস্টেড-গ্লাস লুকের ক্রস-প্ল্যাটফর্ম ডেস্কটপ অ্যাপ্লিকেশন যা **১০০% Rust (`eframe` / `egui`)** দিয়ে তৈরি। Windows, Linux ও macOS-এ কোনো JavaScript/Electron ছাড়াই সরাসরি নেটিভ GPU-অ্যাক্সিলারেটেড অ্যাপ হিসেবে চলে।
+**A minimalist, fast, frosted-glass desktop GitHub workflow manager — built entirely with Rust.**
 
-## মূল ফিচারসমূহ
-- **১০০% Pure Rust:** দ্রুত স্টার্টআপ, কম RAM ব্যবহার (~20–30 MB), এবং সাধারণ `egui` UI।
-- **নিরাপদ GitHub Token কানেকশন:** OS Keychain (`Windows Credential Manager` / `macOS Keychain` / `Linux libsecret`) এ এনক্রিপ্টেড অবস্থায় সংরক্ষিত হয়।
-- **IDE-স্টাইল প্রজেক্ট এক্সপ্লোরার:** লোকাল ফোল্ডার, একক/একাধিক ফাইল অথবা `.zip` আর্কাইভ (স্মার্ট রুট ফ্ল্যাটেনিংসহ) লোড করে প্রিভিউ ও সিলেক্ট করার সুবিধা।
-- **সিক্রেট ও বড় ফাইল স্ক্যানার:** পুশ করার আগে `.env`, প্রাইভেট কী, API টোকেন প্যাটার্ন এবং ১০০MB+ ফাইল ফ্ল্যাগ করে।
-- **কাস্টমাইজেবল পুশ ও অ্যাডমিন কন্ট্রোল:** `Direct Push`, `New Branch + PR`, `--force-with-lease`, `--force`, `--amend`, ট্যাগ, রিলিজ এবং নতুন রিপোজিটরি তৈরি।
-- **ড্রাই-রান ও লাইভ CLI লগ:** বটম ড্রয়ারে প্রতিটি `git` কমান্ডের লাইভ আউটপুট দেখা যায়।
+GitPush Studio is a cross-platform desktop application built with **100% Rust**, using `eframe` and `egui`. It runs as a native, GPU-accelerated application on **Windows, Linux, and macOS**, without JavaScript or Electron.
 
-## বিল্ড ও রান করার নিয়ম
+## ✨ Features at a Glance
 
-### ১. পূর্বশর্ত
-- Rust (`rustup` / `cargo` stable)
-- `git` (PATH-এ ইনস্টল করা থাকতে হবে)
+- **Pure Rust:** Fast startup, low memory usage (approximately 20–30 MB), and a lightweight `egui` interface.
+- **Secure GitHub Authentication:** Stores GitHub tokens in the operating system's credential store, such as Windows Credential Manager, macOS Keychain, or Linux `libsecret`.
+- **IDE-Style Project Explorer:** Load local folders, individual files, multiple files, or `.zip` archives. Smart root-folder flattening keeps archive contents easy to navigate.
+- **Secret and Large-File Scanner:** Checks files before pushing and flags `.env` files, private keys, API-token patterns, and files larger than 100 MB.
+- **Flexible Push and Repository Controls:** Supports direct pushes, new branches with pull requests, advanced Git operations, tags, releases, and repository creation.
+- **Dry Runs and Live CLI Logs:** Inspect Git command output in real time from the bottom drawer.
 
-### ২. Linux সিস্টেম ডিপেন্ডেন্সি (শুধু Ubuntu/Debian এর জন্য)
+## 🛠️ Getting Started
+
+### 1. Prerequisites
+
+Make sure the following tools are installed:
+
+- [Rust](https://www.rust-lang.org/tools/install) (`rustup` with the stable toolchain)
+- [Git](https://git-scm.com/) (available in your system `PATH`)
+
+### 2. Linux System Dependencies
+
+On **Ubuntu or Debian**, install the required system libraries:
+
 ```bash
-sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libsecret-1-dev libwayland-dev
+sudo apt-get install -y \
+  libxcb-render0-dev \
+  libxcb-shape0-dev \
+  libxcb-xfixes0-dev \
+  libxkbcommon-dev \
+  libgtk-3-dev \
+  libsecret-1-dev \
+  libwayland-dev
 ```
 
-### ৩. রান বা বিল্ড করুন
-```bash
-# ডেভেলপমেন্ট মোডে রান
-cargo run
+### 3. Run or Build
 
-# প্রোডাকশন রিলিজ বাইনারি বিল্ড (দ্রুত ও ছোট সাইজ)
+Run the application in development mode:
+
+```bash
+cargo run
+```
+
+Build an optimized production binary:
+
+```bash
 cargo build --release
 ```
 
-### ৪. অটোমেটেড ক্রস-প্ল্যাটফর্ম বিল্ড (GitHub Actions)
-এই প্রজেক্টে `.github/workflows/release.yml` যুক্ত করা আছে। রিপোজিটরিতে কোনো ট্যাগ (`v0.1.0`) পুশ করলেই GitHub স্বয়ংক্রিয়ভাবে **Windows (`.exe`)**, **Linux**, ও **macOS (Apple Silicon)** এর বাইনারি তৈরি করে দেবে।
+### 4. Automated Cross-Platform Builds
 
-## প্যাচ ফাইল (`.patch` / `.diff`) পুশ ও নতুন প্রোডাক্টিভিটি ফিচার
-- **প্যাচ ফাইল সাপোর্ট:** `.patch` বা `.diff` (একক বা একাধিক ফাইল, এবং `git format-patch` mbox) ড্র্যাগ-অ্যান্ড-ড্রপ অথবা টুলবারের **Patch** বাটন দিয়ে লোড করুন।
-- **রিমোট বা লোকাল অ্যাপ্লাই:** সরাসরি GitHub রিপোজিটরিতে (টেম্পোরারি শ্যালো ক্লোন ব্যবহার করে) অথবা লোড করা লোকাল প্রজেক্টে অ্যাপ্লাই ও পুশ করা যায়।
-- **অপশনসমূহ:** `git apply + commit` অথবা `git am` (অরিজিনাল কমিট মেটাডেটাসহ), `-p0..-p3` স্ট্রিপ লেভেল, `--3way` ফলব্যাক, হোয়াইটস্পেস ইগনোর, রিভার্স (`-R`), এবং **Check (dry run)**।
-- **ডিফ এক্সপোর্ট:** **Diff** ট্যাব থেকে লোকাল রিপোর আনকমিটেড পরিবর্তনগুলো `.patch` ফাইল হিসেবে সেভ করা যায়।
-- **প্রোডাক্টিভিটি UI আপগ্রেড:** সার্চেবল রিপোজিটরি পিকার, ফাইল ফিল্টার পিল (`All` / `Changed` / `Selected` / `Warnings`), কনভেনশনাল কমিট প্রিফিক্স চিপস (`feat`, `fix`, `chore`, `refactor`, `docs`), স্মার্ট কমিট মেসেজ সাজেশন, কালার-কোডেড ইউনিফায়েড ডিফ ভিউ, ক্লিপবোর্ড কপি বাটন, রিডিনেস চেকলিস্ট এবং কিবোর্ড শর্টকাট (`Ctrl+Enter`, `Ctrl+O`, `Ctrl+Shift+P`, `Ctrl+R`, `Ctrl+L`, `Ctrl+Shift+D`)।
+The repository includes a GitHub Actions workflow at `.github/workflows/release.yml`.
 
-## নতুন IDE ফিচারসমূহ
-- **বিল্ট-ইন কোড এডিটর (`Editor`):** মাল্টি-ট্যাব এডিটিং, লাইন নম্বর, ফাইন্ড (`Ctrl+F`), আনসেভড ইন্ডিকেটর, এবং লোকাল বা রিমোট ফাইলে সরাসরি সেভ ও পুশ (`Ctrl+S` / `Ctrl+Shift+S`)।
-- **লোকাল ও রিমোট এক্সপ্লোরার (`Local` / `Remote Explorer`):** লোকাল প্রজেক্ট ট্রি ও GitHub রিমোট রিপোজিটরি ট্রি ব্রাউজ করে ফাইল ওপেন, পাথ কপি ও কুইক সার্চ।
-- **রিপো কন্ট্রোল সেন্টার (`Repo Control`):** ব্রাঞ্চ ম্যানেজমেন্ট, রিপোজিটরি সেটিংস ভিউ/আপডেট (Description, Homepage, Visibility, Topics ইত্যাদি) এবং GitHub Actions ওয়ার্কফ্লো রান স্ট্যাটাস দেখা।
-- **ইন্টিগ্রেটেড Git টার্মিনাল (`Git Terminal`):** বটম ড্রয়ারে সরাসরি `git` কমান্ড চালানো, কমান্ড হিস্ট্রি এবং লাইভ আউটপুট/কপি সাপোর্ট।
-- **কমান্ড প্যালেট (`Ctrl+K`):** দ্রুত ট্যাব সুইচ, অ্যাকশন রান ও রিপোজিটরি কমান্ড সার্চ করার জন্য কিবোর্ড-ড্রিভেন প্যালেট।
-- **থিম টগল (`Theme Toggle`):** এক ক্লিকে ডার্ক ও লাইট থিম পরিবর্তনের সুবিধা।
+Push a version tag (for example, `v0.1.0`) to trigger the release workflow. GitHub Actions will automatically build binaries for:
 
+- **Windows** (`.exe`)
+- **Linux**
+- **macOS** (Apple Silicon)
+
+## 🧩 Patch and Diff Workflows
+
+GitPush Studio supports importing, applying, and exporting Git patches.
+
+### Patch File Support
+
+- Load `.patch` and `.diff` files by dragging and dropping them into the application or using the **Patch** toolbar button.
+- Import a single patch, multiple patch files, or `git format-patch` mbox files.
+- Apply patches to either the currently loaded local project or a GitHub repository through a temporary shallow clone.
+
+### Patch Application Options
+
+Choose the patch workflow that best fits your needs:
+
+- **`git apply` + commit** — apply the patch and create a commit.
+- **`git am`** — apply patches while preserving their original commit metadata.
+- **Strip level:** Select `-p0` through `-p3`.
+- **Three-way fallback:** Enable `--3way` when a patch cannot be applied directly.
+- **Whitespace handling:** Ignore whitespace differences when applying patches.
+- **Reverse application:** Apply a patch in reverse with `-R`.
+- **Check / dry run:** Validate whether a patch can be applied without changing files.
+
+### Diff Export
+
+Use the **Diff** tab to export uncommitted changes from the local repository as `.patch` files.
+
+## ⚡ Productivity Features
+
+The workflow UI includes tools designed to make everyday Git operations faster:
+
+- **Searchable Repository Picker** for quickly finding repositories.
+- **File Filter Pills:** `All`, `Changed`, `Selected`, and `Warnings`.
+- **Conventional Commit Prefixes:** Quick-select chips for `feat`, `fix`, `chore`, `refactor`, and `docs`.
+- **Smart Commit Message Suggestions** based on the current changes.
+- **Color-Coded Unified Diff Viewer** for reviewing changes.
+- **Clipboard Copy Buttons** for convenient copying.
+- **Readiness Checklist** to review the push before executing it.
+- **Keyboard Shortcuts** for a faster workflow: `Ctrl+Enter`, `Ctrl+O`, `Ctrl+Shift+P`, `Ctrl+R`, `Ctrl+L`, and `Ctrl+Shift+D`.
+
+## 💻 Built-in IDE Features
+
+### Code Editor
+
+A built-in editor for working with local and remote project files:
+
+- Multi-tab editing.
+- Line numbers.
+- Find support with `Ctrl+F`.
+- Unsaved-change indicators.
+- Save local or remote files directly.
+- Save and push with `Ctrl+S` or `Ctrl+Shift+S`.
+
+### Local and Remote Explorers
+
+- **Local Explorer:** Browse the local project tree and open files.
+- **Remote Explorer:** Browse the file tree of GitHub repositories.
+- Copy file paths and quickly search for files in either explorer.
+
+### Repo Control Center
+
+Manage repository operations from a centralized interface:
+
+- Create, view, and manage branches.
+- View and update repository settings, including description, homepage, visibility, and topics.
+- View GitHub Actions workflow run statuses.
+
+### Integrated Git Terminal
+
+Run Git commands directly inside GitPush Studio:
+
+- Execute Git commands from the bottom drawer.
+- Browse command history.
+- View live command output.
+- Copy terminal output to the clipboard.
+
+### Command Palette
+
+Open the keyboard-driven command palette with **`Ctrl+K`** to:
+
+- Switch between application tabs.
+- Search for and run actions.
+- Find repository commands quickly.
+
+### Theme Toggle
+
+Switch between **dark** and **light** themes with a single click.
+
+## 🔧 Advanced Git Operations
+
+GitPush Studio provides configurable controls for advanced Git workflows, including:
+
+- **Direct Push**
+- **New Branch + Pull Request**
+- **`--force-with-lease`**
+- **`--force`**
+- **`--amend`**
+- Tag creation
+- Release creation
+- New GitHub repository creation
+
+> **Note:** Force-pushing can overwrite remote history. Review the target branch and your changes carefully before using `--force` or `--force-with-lease`.
