@@ -52,3 +52,14 @@ pub fn delete_token(account_id: &str) -> Result<()> {
     let _ = entry.delete_credential();
     Ok(())
 }
+
+/// Deduplicate `item`, move it to index 0, and truncate `list` to `max_len`.
+pub fn push_recent(list: &mut Vec<String>, item: String, max_len: usize) {
+    if max_len == 0 {
+        list.clear();
+        return;
+    }
+    list.retain(|existing| existing != &item);
+    list.insert(0, item);
+    list.truncate(max_len);
+}

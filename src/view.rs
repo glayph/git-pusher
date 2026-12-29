@@ -3,7 +3,8 @@
 use crate::app::GitPushApp;
 use crate::core::patch::{PatchApplyMethod, PatchChangeType, PatchTarget};
 use crate::core::{git_engine, github_api};
-use crate::models::{CenterTab, FileFilter, FileStatus, LogLevel, PushMode, WorkerEvent};
+use crate::models::{CenterTab, FileFilter, FileStatus, LogLevel, PushMode, ThemeMode, WorkerEvent};
+use crate::ui::{editor, explorer, repo_control, terminal};
 use eframe::egui::{self, Button, Color32, RichText, Rounding, ScrollArea, Stroke, TextEdit};
 
 const ACCENT: Color32 = Color32::from_rgb(56, 139, 253);
@@ -82,8 +83,11 @@ fn render_diff_lines(ui: &mut egui::Ui, content: &str, max_lines: usize) {
     }
 }
 
-fn apply_theme_once(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
+fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
+    let mut visuals = match mode {
+        ThemeMode::Dark => egui::Visuals::dark(),
+        ThemeMode::Light => egui::Visuals::light(),
+    };
     visuals.window_rounding = Rounding::same(8.0);
     visuals.widgets.noninteractive.rounding = Rounding::same(5.0);
     visuals.widgets.inactive.rounding = Rounding::same(5.0);
@@ -91,9 +95,11 @@ fn apply_theme_once(ctx: &egui::Context) {
     visuals.widgets.active.rounding = Rounding::same(5.0);
     visuals.selection.bg_fill = ACCENT;
     visuals.selection.stroke = Stroke::new(1.0, Color32::WHITE);
-    visuals.panel_fill = Color32::from_rgb(22, 27, 34);
-    visuals.window_fill = Color32::from_rgb(26, 31, 39);
-    visuals.extreme_bg_color = Color32::from_rgb(13, 17, 23);
+    if mode == ThemeMode::Dark {
+        visuals.panel_fill = Color32::from_rgb(22, 27, 34);
+        visuals.window_fill = Color32::from_rgb(26, 31, 39);
+        visuals.extreme_bg_color = Color32::from_rgb(13, 17, 23);
+    }
     ctx.set_visuals(visuals);
 
     ctx.style_mut(|style| {
@@ -104,10 +110,13 @@ fn apply_theme_once(ctx: &egui::Context) {
 
 impl eframe::App for GitPushApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        static THEME_INIT: std::sync::Once = std::sync::Once::new();
-        THEME_INIT.call_once(|| apply_theme_once(ctx));
+        if self.applied_theme != Some(self.cfg.theme_mode) {
+            apply_theme(ctx, self.cfg.theme_mode);
+            self.applied_theme = Some(self.cfg.theme_mode);
+        }
 
         self.poll_events();
+        self.poll_fs_watcher();
         // Background threads do not wake the UI by themselves.
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
 
@@ -134,11 +143,21 @@ impl eframe::App for GitPushApp {
             });
         egui::CentralPanel::default().show(ctx, |ui| self.content(ui));
         self.settings_window(ctx);
+        if let Some(action) = terminal::render_command_palette(ctx, &mut self.terminal_state) {
+            self.handle_palette_action(action);
+        }
     }
 }
 
 impl GitPushApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::K)) {
+            self.terminal_state.palette_open = !self.terminal_state.palette_open;
+            if self.terminal_state.palette_open {
+                self.terminal_state.palette_query.clear();
+            }
+            return;
+        }
         if ctx.wants_keyboard_input() {
             let push_hotkey = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
             if push_hotkey && !self.busy {
@@ -214,6 +233,24 @@ impl GitPushApp {
                     self.load_dropped_path(dir);
                 }
             }
+            if !self.cfg.recent_projects.is_empty() {
+                let mut open_recent: Option<String> = None;
+                ui.menu_button("Recent", |ui| {
+                    for item in &self.cfg.recent_projects {
+                        let short = std::path::Path::new(item)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| item.clone());
+                        if ui.button(short).on_hover_text(item).clicked() {
+                            open_recent = Some(item.clone());
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if let Some(path) = open_recent {
+                    self.load_dropped_path(std::path::PathBuf::from(path));
+                }
+            }
             if ui
                 .button("Files / ZIP")
                 .on_hover_text("Open individual files or a .zip archive")
@@ -287,10 +324,26 @@ impl GitPushApp {
                 let was_busy = self.busy;
                 self.spawn_api(move |t| Ok(WorkerEvent::BranchesLoaded(github_api::list_branches(t, &repo.full_name)?)));
                 self.busy = was_busy;
+                self.load_remote_tree();
+                if self.active_tab == CenterTab::RepoControl {
+                    self.load_repo_settings();
+                    self.load_workflow_runs();
+                }
             }
 
             if ui.button("Refresh").on_hover_text("Reload GitHub repositories").clicked() {
                 self.spawn_api(|t| Ok(WorkerEvent::ReposLoaded(github_api::list_repos(t)?)));
+            }
+            if ui.button("⌘K").on_hover_text("Open Command Palette (Ctrl+K)").clicked() {
+                self.terminal_state.palette_open = true;
+                self.terminal_state.palette_query.clear();
+            }
+            let theme_label = match self.cfg.theme_mode {
+                ThemeMode::Dark => "Light",
+                ThemeMode::Light => "Dark",
+            };
+            if ui.button(theme_label).on_hover_text("Toggle Dark / Light theme").clicked() {
+                self.toggle_theme();
             }
 
             ui.separator();
@@ -386,6 +439,15 @@ impl GitPushApp {
         });
         if self.console_open {
             ui.add_space(2.0);
+            if let Some(cmd) = terminal::render_terminal_bar(
+                ui,
+                &mut self.terminal_state,
+                &self.cfg.command_history,
+                self.busy,
+                self.project_dir.is_some(),
+            ) {
+                self.run_terminal_command(cmd);
+            }
             ScrollArea::vertical()
                 .auto_shrink([false; 2])
                 .max_height(170.0)
@@ -448,6 +510,46 @@ impl GitPushApp {
                     }
                 });
             ui.add_space(6.0);
+        }
+
+        // Local / Remote IDE Explorer toolbar (+File, +Folder, Rename, Delete)
+        let has_local = self.project_dir.is_some();
+        let has_remote = self.selected_repo().is_some();
+        if let Some(action) = explorer::render_explorer_toolbar(
+            ui,
+            &mut self.explorer_state,
+            has_local,
+            has_remote,
+        ) {
+            self.handle_explorer_action(action);
+        }
+        if self.explorer_state.show_remote_tree && has_remote {
+            ui.add(
+                TextEdit::singleline(&mut self.file_search)
+                    .hint_text("Filter remote files...")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.horizontal(|ui| {
+                if ui.small_button("Reload tree").clicked() {
+                    self.load_remote_tree();
+                }
+                ui.weak(format!("{} items", self.remote_tree.len()));
+            });
+            ui.separator();
+            ScrollArea::vertical()
+                .id_salt("remote_tree_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if let Some(action) = explorer::render_remote_tree(
+                        ui,
+                        &self.remote_tree,
+                        &self.file_search,
+                        &mut self.explorer_state,
+                    ) {
+                        self.handle_explorer_action(action);
+                    }
+                });
+            return;
         }
 
         // Project header + quick stats.
@@ -959,21 +1061,62 @@ impl GitPushApp {
             } else {
                 format!("Patch ({})", self.loaded_patches.len())
             };
+            let editor_label = if self.editor_tabs.is_empty() {
+                "Editor".to_string()
+            } else {
+                format!("Editor ({})", self.editor_tabs.len())
+            };
+            let prev_tab = self.active_tab;
             for (tab, label) in [
+                (CenterTab::Editor, editor_label),
                 (CenterTab::Preview, "Preview".to_string()),
                 (CenterTab::Diff, "Diff".to_string()),
                 (CenterTab::Patch, patch_tab_label),
                 (CenterTab::History, "History".to_string()),
+                (CenterTab::RepoControl, "Repo Control".to_string()),
                 (CenterTab::Release, "PR & Release".to_string()),
                 (CenterTab::NewRepo, "New repo".to_string()),
             ] {
                 ui.selectable_value(&mut self.active_tab, tab, label);
+            }
+            if self.active_tab == CenterTab::RepoControl && prev_tab != CenterTab::RepoControl {
+                self.load_repo_settings();
+                self.load_workflow_runs();
+                self.refresh_local_branches();
             }
         });
         ui.separator();
         let has_repo = self.selected_repo().map(|r| r.full_name.clone());
 
         match self.active_tab {
+            CenterTab::Editor => {
+                if let Some(action) = editor::render_editor(
+                    ui,
+                    &mut self.editor_tabs,
+                    &mut self.active_editor_idx,
+                    &mut self.editor_ui,
+                ) {
+                    self.handle_editor_action(action);
+                }
+            }
+            CenterTab::RepoControl => {
+                let has_local_git = self
+                    .project_dir
+                    .as_ref()
+                    .is_some_and(|d| git_engine::is_git_repo(d));
+                if let Some(action) = repo_control::render_repo_control(
+                    ui,
+                    &mut self.repo_control_state,
+                    has_repo.is_some(),
+                    has_local_git,
+                    &self.local_branches,
+                    &self.stashes,
+                    &self.workflow_runs,
+                    self.busy,
+                ) {
+                    self.handle_repo_control_action(action);
+                }
+            }
             CenterTab::Patch => self.patch_tab(ui),
             CenterTab::History => self.history_tab(ui),
             _ => {
@@ -991,6 +1134,9 @@ impl GitPushApp {
                                         ui.horizontal(|ui| {
                                             ui.strong(&f.rel_path);
                                             ui.weak(format_size(f.size_bytes));
+                                            if ui.small_button("Edit").on_hover_text("Open in IDE Editor tab").clicked() {
+                                                self.open_local_file_in_editor(idx);
+                                            }
                                             if ui.small_button("Copy").clicked() {
                                                 ui.ctx().copy_text(self.preview_text.clone());
                                             }
@@ -1093,7 +1239,7 @@ impl GitPushApp {
                                 self.console_open = true;
                             }
                         }
-                        CenterTab::Patch => {}
+                        CenterTab::Editor | CenterTab::RepoControl | CenterTab::Patch => {}
                     });
             }
         }
@@ -1196,6 +1342,30 @@ impl GitPushApp {
         }
 
         let patch = &self.loaded_patches[idx];
+
+        // Conflict diagnostics banner (populated automatically if git apply / am fails)
+        if !self.patch_conflicts.is_empty() {
+            ui.add_space(4.0);
+            egui::Frame::none()
+                .fill(BG_DEL)
+                .rounding(Rounding::same(6.0))
+                .stroke(Stroke::new(1.0, COLOR_DEL))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("{} conflict(s) detected on last apply:", self.patch_conflicts.len()))
+                            .strong()
+                            .color(COLOR_DEL),
+                    );
+                    for c in &self.patch_conflicts {
+                        let loc = match c.line {
+                            Some(line) => format!("{}:{line}", c.file),
+                            None => c.file.clone(),
+                        };
+                        ui.label(RichText::new(format!("• {loc} — {}", c.message)).small());
+                    }
+                });
+        }
 
         // Metadata card.
         if patch.subject.is_some() || patch.author.is_some() || patch.secret_warning.is_some() {

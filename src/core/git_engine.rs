@@ -1,5 +1,7 @@
 use crate::core::patch::{PatchApplyMethod, PatchTarget};
-use crate::models::{CommitDetail, CommitEntry, FileEntry, FileStatus, LogEntry, LogLevel, PushMode};
+use crate::models::{
+    BranchInfo, CommitDetail, CommitEntry, FileEntry, FileStatus, LogEntry, LogLevel, PushMode,
+};
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::fs;
@@ -822,4 +824,325 @@ pub fn execute_patch_push(req: &PatchApplyRequest, log_tx: impl Fn(LogEntry)) ->
         req.patch_paths.len(),
         req.remote_name.trim()
     ))
+}
+
+fn parse_upstream_track(track: &str) -> (usize, usize) {
+    let trimmed = track.trim();
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return (0, 0);
+    };
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
+    for part in inner.split(',') {
+        let part = part.trim();
+        if let Some(n) = part.strip_prefix("ahead ") {
+            if let Ok(val) = n.trim().parse::<usize>() {
+                ahead = val;
+            }
+        } else if let Some(n) = part.strip_prefix("behind ") {
+            if let Ok(val) = n.trim().parse::<usize>() {
+                behind = val;
+            }
+        }
+    }
+    (ahead, behind)
+}
+
+pub fn list_branches_detailed(dir: &Path) -> Vec<BranchInfo> {
+    if !is_git_repo(dir) {
+        return Vec::new();
+    }
+    let Ok(output) = git(dir)
+        .args([
+            "for-each-ref",
+            "--format=%(HEAD)%x1f%(refname:short)%x1f%(upstream:short)%x1f%(upstream:track)",
+            "refs/heads",
+        ])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&output.stdout);
+    let mut branches = Vec::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut fields = line.split('\x1f');
+        let (Some(head), Some(name)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let upstream_raw = fields.next().unwrap_or("").trim();
+        let track_raw = fields.next().unwrap_or("").trim();
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let (ahead, behind) = parse_upstream_track(track_raw);
+        branches.push(BranchInfo {
+            name: name.to_string(),
+            is_current: head.trim() == "*",
+            is_remote: false,
+            upstream: if upstream_raw.is_empty() {
+                None
+            } else {
+                Some(upstream_raw.to_string())
+            },
+            ahead,
+            behind,
+        });
+    }
+    branches
+}
+
+pub fn create_branch(
+    dir: &Path,
+    name: &str,
+    checkout: bool,
+    log_tx: impl Fn(LogEntry),
+) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("Branch name cannot be empty");
+    }
+    if checkout {
+        run_git(dir, &["checkout", "-b", name], &log_tx, None)?;
+        Ok(format!("Created and switched to {name}"))
+    } else {
+        run_git(dir, &["branch", name], &log_tx, None)?;
+        Ok(format!("Created branch {name}"))
+    }
+}
+
+pub fn switch_branch(dir: &Path, name: &str, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("Branch name cannot be empty");
+    }
+    run_git(dir, &["checkout", name], &log_tx, None)?;
+    Ok(format!("Switched to {name}"))
+}
+
+pub fn rename_branch(
+    dir: &Path,
+    old_name: &str,
+    new_name: &str,
+    log_tx: impl Fn(LogEntry),
+) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let old_name = old_name.trim();
+    let new_name = new_name.trim();
+    if old_name.is_empty() || new_name.is_empty() {
+        bail!("Branch names cannot be empty");
+    }
+    run_git(dir, &["branch", "-m", old_name, new_name], &log_tx, None)?;
+    Ok(format!("Renamed {old_name} to {new_name}"))
+}
+
+pub fn delete_branch(
+    dir: &Path,
+    name: &str,
+    force: bool,
+    log_tx: impl Fn(LogEntry),
+) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("Branch name cannot be empty");
+    }
+    let flag = if force { "-D" } else { "-d" };
+    run_git(dir, &["branch", flag, name], &log_tx, None)?;
+    Ok(format!("Deleted branch {name}"))
+}
+
+pub fn list_stashes(dir: &Path) -> Vec<String> {
+    if !is_git_repo(dir) {
+        return Vec::new();
+    }
+    let Ok(output) = git(dir)
+        .args(["stash", "list", "--pretty=format:%gd  %s"])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+pub fn apply_stash_ref(
+    dir: &Path,
+    stash_ref: &str,
+    pop: bool,
+    log_tx: impl Fn(LogEntry),
+) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let stash_ref = stash_ref.trim();
+    if stash_ref.is_empty() {
+        bail!("Stash reference cannot be empty");
+    }
+    let verb = if pop { "pop" } else { "apply" };
+    run_git(dir, &["stash", verb, stash_ref], &log_tx, None)?;
+    Ok(if pop {
+        format!("Popped {stash_ref}")
+    } else {
+        format!("Applied {stash_ref}")
+    })
+}
+
+pub fn drop_stash_ref(dir: &Path, stash_ref: &str, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let stash_ref = stash_ref.trim();
+    if stash_ref.is_empty() {
+        bail!("Stash reference cannot be empty");
+    }
+    run_git(dir, &["stash", "drop", stash_ref], &log_tx, None)?;
+    Ok(format!("Dropped {stash_ref}"))
+}
+
+pub fn cherry_pick_commit(dir: &Path, sha: &str, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let sha = sha.trim();
+    if sha.is_empty() {
+        bail!("Commit SHA cannot be empty");
+    }
+    run_git(dir, &["cherry-pick", sha], &log_tx, None)?;
+    Ok(format!("Cherry-picked {sha}"))
+}
+
+pub fn revert_commit(dir: &Path, sha: &str, log_tx: impl Fn(LogEntry)) -> Result<String> {
+    if !is_git_repo(dir) {
+        bail!("Not a git repository");
+    }
+    let sha = sha.trim();
+    if sha.is_empty() {
+        bail!("Commit SHA cannot be empty");
+    }
+    run_git(dir, &["revert", "--no-edit", sha], &log_tx, None)?;
+    Ok(format!("Reverted {sha}"))
+}
+
+pub fn append_gitignore_entry(dir: &Path, pattern: &str) -> Result<()> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() {
+        bail!("Ignore pattern cannot be empty");
+    }
+    let path = dir.join(".gitignore");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    if existing.lines().any(|line| line.trim() == pattern) {
+        return Ok(());
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    updated.push_str(pattern);
+    updated.push('\n');
+    fs::write(&path, updated).context("Failed to update .gitignore")
+}
+
+fn split_git_args(input: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == '\\' && q == '"' {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                } else {
+                    current.push(c);
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    in_token = true;
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                        in_token = true;
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if in_token {
+                        args.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                }
+                _ => {
+                    current.push(c);
+                    in_token = true;
+                }
+            },
+        }
+    }
+    if in_token {
+        args.push(current);
+    }
+    args
+}
+
+pub fn run_custom_git_command(
+    dir: &Path,
+    raw_command: &str,
+    token: Option<&str>,
+) -> (String, String, bool) {
+    let trimmed = raw_command.trim();
+    let stripped = trimmed.strip_prefix("git ").unwrap_or(trimmed).trim();
+    let args = split_git_args(stripped);
+    if args.is_empty() {
+        return (String::new(), "Empty git command".to_string(), false);
+    }
+    let mut cmd = git(dir);
+    if let Some(tok) = token.filter(|t| !t.is_empty()) {
+        cmd.args([
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.https://github.com.helper=!f() { echo username=x-access-token; echo \"password=$GP_TOKEN\"; }; f",
+        ])
+        .env("GP_TOKEN", tok);
+    }
+    match cmd.args(&args).output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            (stdout, stderr, output.status.success())
+        }
+        Err(err) => (String::new(), format!("Git not found in PATH: {err}"), false),
+    }
 }

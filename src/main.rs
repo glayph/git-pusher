@@ -3,6 +3,7 @@
 mod app;
 mod core;
 mod models;
+mod ui;
 mod view;
 
 use app::GitPushApp;
@@ -12,8 +13,8 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("GitPush Studio")
-            .with_inner_size([1240.0, 780.0])
-            .with_min_inner_size([880.0, 540.0]),
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
 

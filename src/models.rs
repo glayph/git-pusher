@@ -85,6 +85,13 @@ impl Default for PushProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -98,6 +105,10 @@ pub struct AppConfig {
     pub scan_secrets_before_push: bool,
     pub active_profile_index: usize,
     pub profiles: Vec<PushProfile>,
+    pub theme_mode: ThemeMode,
+    pub recent_projects: Vec<String>,
+    pub recent_repos: Vec<String>,
+    pub command_history: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -113,6 +124,10 @@ impl Default for AppConfig {
             scan_secrets_before_push: true,
             active_profile_index: 0,
             profiles: vec![PushProfile::default()],
+            theme_mode: ThemeMode::default(),
+            recent_projects: Vec::new(),
+            recent_repos: Vec::new(),
+            command_history: Vec::new(),
         }
     }
 }
@@ -207,6 +222,65 @@ impl LogEntry {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct EditorTab {
+    pub id: String,
+    pub title: String,
+    pub path: String,
+    pub is_remote: bool,
+    pub remote_sha: Option<String>,
+    pub content: String,
+    pub saved_content: String,
+}
+
+impl EditorTab {
+    pub fn is_dirty(&self) -> bool {
+        self.content != self.saved_content
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BranchInfo {
+    pub name: String,
+    pub is_current: bool,
+    pub is_remote: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct RemoteTreeEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub sha: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RepoSettings {
+    pub full_name: String,
+    pub description: String,
+    pub homepage: String,
+    pub private: bool,
+    pub default_branch: String,
+    pub topics: Vec<String>,
+    pub has_issues: bool,
+    pub has_wiki: bool,
+    pub has_projects: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkflowRunInfo {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub head_branch: String,
+    pub html_url: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CenterTab {
     Preview,
@@ -215,6 +289,8 @@ pub enum CenterTab {
     History,
     Release,
     NewRepo,
+    Editor,
+    RepoControl,
 }
 
 #[derive(Debug)]
@@ -242,4 +318,26 @@ pub enum WorkerEvent {
     PushFailed(String),
     PrCreated(String),
     ReleaseCreated(String),
+    RemoteTreeLoaded(Vec<RemoteTreeEntry>),
+    RemoteFileLoaded {
+        path: String,
+        content: String,
+        sha: String,
+    },
+    RemoteFileSaved {
+        path: String,
+        sha: String,
+        message: String,
+    },
+    RepoSettingsLoaded(RepoSettings),
+    RepoSettingsUpdated(RepoSettings),
+    WorkflowRunsLoaded(Vec<WorkflowRunInfo>),
+    LocalBranchesLoaded(Vec<BranchInfo>),
+    CommandOutput {
+        command: String,
+        stdout: String,
+        stderr: String,
+        success: bool,
+    },
+    FilesChangedExternally,
 }

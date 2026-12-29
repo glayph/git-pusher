@@ -1,9 +1,15 @@
-use crate::core::patch::{self, ParsedPatch, PatchApplyMethod, PatchTarget};
-use crate::core::{config, git_engine, github_api, scanner};
+use crate::core::patch::{self, ParsedPatch, PatchApplyMethod, PatchConflict, PatchTarget};
+use crate::core::{config, git_engine, github_api, scanner, watcher};
 use crate::models::{
-    AccountProfile, AppConfig, CenterTab, CommitDetail, CommitEntry, FileEntry, FileFilter,
-    LogEntry, LogLevel, PushMode, PushProfile, RepoInfo, WorkerEvent,
+    AccountProfile, AppConfig, BranchInfo, CenterTab, CommitDetail, CommitEntry, EditorTab,
+    FileEntry, FileFilter, LogEntry, LogLevel, PushMode, PushProfile, RemoteTreeEntry, RepoInfo,
+    RepoSettings, ThemeMode, WorkerEvent, WorkflowRunInfo,
 };
+use crate::ui::editor::{EditorAction, EditorUiState};
+use crate::ui::explorer::{ExplorerAction, ExplorerState};
+use crate::ui::repo_control::{RepoControlAction, RepoControlState};
+use crate::ui::terminal::{PaletteAction, TerminalState};
+use std::time::{Duration, Instant};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
@@ -71,6 +77,22 @@ pub struct GitPushApp {
     pub(crate) rel_tag: String,
     pub(crate) rel_name: String,
     pub(crate) rel_notes: String,
+
+    // IDE Editor, Tree Explorer, Repo Control, Terminal & Watcher
+    pub(crate) editor_tabs: Vec<EditorTab>,
+    pub(crate) active_editor_idx: Option<usize>,
+    pub(crate) editor_ui: EditorUiState,
+    pub(crate) explorer_state: ExplorerState,
+    pub(crate) remote_tree: Vec<RemoteTreeEntry>,
+    pub(crate) repo_control_state: RepoControlState,
+    pub(crate) local_branches: Vec<BranchInfo>,
+    pub(crate) stashes: Vec<String>,
+    pub(crate) workflow_runs: Vec<WorkflowRunInfo>,
+    pub(crate) terminal_state: TerminalState,
+    pub(crate) patch_conflicts: Vec<PatchConflict>,
+    pub(crate) last_snapshot: Option<watcher::DirSnapshot>,
+    pub(crate) last_watch_poll: Instant,
+    pub(crate) applied_theme: Option<ThemeMode>,
 
     // Logs & worker channel
     pub(crate) logs: Vec<LogEntry>,
@@ -165,6 +187,20 @@ impl GitPushApp {
             rel_tag: String::new(),
             rel_name: String::new(),
             rel_notes: String::new(),
+            editor_tabs: Vec::new(),
+            active_editor_idx: None,
+            editor_ui: EditorUiState::default(),
+            explorer_state: ExplorerState::default(),
+            remote_tree: Vec::new(),
+            repo_control_state: RepoControlState::default(),
+            local_branches: Vec::new(),
+            stashes: Vec::new(),
+            workflow_runs: Vec::new(),
+            terminal_state: TerminalState::default(),
+            patch_conflicts: Vec::new(),
+            last_snapshot: None,
+            last_watch_poll: Instant::now(),
+            applied_theme: None,
             logs,
             tx,
             rx,
@@ -186,6 +222,9 @@ impl GitPushApp {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "folder".to_string());
+            let recent = path.to_string_lossy().to_string();
+            config::push_recent(&mut self.cfg.recent_projects, recent, 10);
+            let _ = config::save_config(&self.cfg);
             self.project_dir = Some(path);
             self.rescan_project();
             if self.active_tab == CenterTab::Patch && self.loaded_patches.is_empty() {
@@ -269,6 +308,7 @@ impl GitPushApp {
     pub(crate) fn clear_patches(&mut self) {
         self.loaded_patches.clear();
         self.selected_patch_idx = None;
+        self.patch_conflicts.clear();
         if self.active_tab == CenterTab::Patch {
             self.active_tab = CenterTab::Preview;
         }
@@ -356,6 +396,10 @@ impl GitPushApp {
         self.commit_detail_loading = false;
         self.update_selected_file_views();
         self.refresh_history();
+        self.refresh_local_branches();
+        if let Some(dir) = &self.project_dir {
+            self.last_snapshot = Some(watcher::DirSnapshot::capture(dir));
+        }
     }
 
     pub(crate) fn refresh_history(&self) {
@@ -580,6 +624,10 @@ impl GitPushApp {
                 WorkerEvent::PushFailed(err) => {
                     self.busy = false;
                     self.console_open = true;
+                    let conflicts = patch::parse_apply_conflicts(&err);
+                    if !conflicts.is_empty() {
+                        self.patch_conflicts = conflicts;
+                    }
                     self.log(LogLevel::Error, err);
                 }
                 WorkerEvent::PrCreated(url) => {
@@ -591,6 +639,112 @@ impl GitPushApp {
                     self.busy = false;
                     self.last_url = Some(url.clone());
                     self.log(LogLevel::Success, format!("Release: {url}"));
+                }
+                WorkerEvent::RemoteTreeLoaded(entries) => {
+                    self.busy = false;
+                    self.remote_tree = entries;
+                    self.log(
+                        LogLevel::Info,
+                        format!("Loaded {} remote item(s)", self.remote_tree.len()),
+                    );
+                }
+                WorkerEvent::RemoteFileLoaded { path, content, sha } => {
+                    self.busy = false;
+                    let title = std::path::Path::new(&path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.clone());
+                    let id = format!("remote:{path}");
+                    if let Some(pos) = self.editor_tabs.iter().position(|t| t.id == id) {
+                        self.editor_tabs[pos].content = content.clone();
+                        self.editor_tabs[pos].saved_content = content;
+                        self.editor_tabs[pos].remote_sha = Some(sha);
+                        self.active_editor_idx = Some(pos);
+                    } else {
+                        self.editor_tabs.push(EditorTab {
+                            id,
+                            title,
+                            path: path.clone(),
+                            is_remote: true,
+                            remote_sha: Some(sha),
+                            content: content.clone(),
+                            saved_content: content,
+                        });
+                        self.active_editor_idx = Some(self.editor_tabs.len() - 1);
+                    }
+                    self.active_tab = CenterTab::Editor;
+                    self.editor_ui.status_hint = format!("Opened remote {path}");
+                }
+                WorkerEvent::RemoteFileSaved { path, sha, message } => {
+                    self.busy = false;
+                    let id = format!("remote:{path}");
+                    if let Some(tab) = self.editor_tabs.iter_mut().find(|t| t.id == id) {
+                        tab.saved_content = tab.content.clone();
+                        tab.remote_sha = Some(sha);
+                    }
+                    self.editor_ui.status_hint = format!("Saved {path} to GitHub");
+                    self.log(LogLevel::Success, format!("GitHub commit: {message} ({path})"));
+                    self.load_remote_tree();
+                }
+                WorkerEvent::RepoSettingsLoaded(settings) => {
+                    self.busy = false;
+                    self.repo_control_state.topics_input = settings.topics.join(", ");
+                    self.repo_control_state.settings_draft = Some(settings);
+                }
+                WorkerEvent::RepoSettingsUpdated(settings) => {
+                    self.busy = false;
+                    self.repo_control_state.topics_input = settings.topics.join(", ");
+                    let updated_name = settings.full_name.clone();
+                    let new_desc = settings.description.clone();
+                    let new_priv = settings.private;
+                    let new_def = settings.default_branch.clone();
+                    self.repo_control_state.settings_draft = Some(settings);
+                    if let Some(r) = self.repos.iter_mut().find(|r| r.full_name == updated_name) {
+                        r.description = new_desc;
+                        r.private = new_priv;
+                        r.default_branch = new_def;
+                    }
+                    self.log(LogLevel::Success, format!("Updated GitHub settings for {updated_name}"));
+                }
+                WorkerEvent::WorkflowRunsLoaded(runs) => {
+                    self.busy = false;
+                    self.workflow_runs = runs;
+                }
+                WorkerEvent::LocalBranchesLoaded(branches) => {
+                    self.local_branches = branches;
+                    if let Some(dir) = &self.project_dir {
+                        self.stashes = git_engine::list_stashes(dir);
+                    }
+                }
+                WorkerEvent::CommandOutput {
+                    command,
+                    stdout,
+                    stderr,
+                    success,
+                } => {
+                    self.busy = false;
+                    if !stdout.is_empty() {
+                        self.log(
+                            if success { LogLevel::Info } else { LogLevel::Warning },
+                            stdout,
+                        );
+                    }
+                    if !stderr.is_empty() {
+                        self.log(
+                            if success { LogLevel::Warning } else { LogLevel::Error },
+                            stderr,
+                        );
+                    }
+                    if success {
+                        self.log(LogLevel::Success, format!("Done: git {command}"));
+                        self.rescan_project();
+                    } else {
+                        self.log(LogLevel::Error, format!("Failed: git {command}"));
+                    }
+                }
+                WorkerEvent::FilesChangedExternally => {
+                    self.log(LogLevel::Info, "Workspace changed on disk; rescanned");
+                    self.rescan_project();
                 }
             }
         }
@@ -1014,5 +1168,525 @@ impl GitPushApp {
         };
         self.cfg.active_profile_index = index;
         self.save();
+    }
+
+    // ── IDE Realtime Workspace, Editor, Remote Repo Control & Terminal ──────
+
+    pub(crate) fn toggle_theme(&mut self) {
+        self.cfg.theme_mode = match self.cfg.theme_mode {
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::Dark,
+        };
+        self.applied_theme = None;
+        let _ = config::save_config(&self.cfg);
+    }
+
+    pub(crate) fn poll_fs_watcher(&mut self) {
+        if self.busy || self.project_dir.is_none() || self._temp_dir.is_some() {
+            return;
+        }
+        if self.last_watch_poll.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.last_watch_poll = Instant::now();
+        let Some(dir) = self.project_dir.clone() else {
+            return;
+        };
+        let Some(prev) = self.last_snapshot.clone() else {
+            self.last_snapshot = Some(watcher::DirSnapshot::capture(&dir));
+            return;
+        };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let next = watcher::DirSnapshot::capture(&dir);
+            if prev.has_changes(&next) {
+                let _ = tx.send(WorkerEvent::FilesChangedExternally);
+            }
+        });
+    }
+
+    pub(crate) fn refresh_local_branches(&self) {
+        let Some(dir) = self.project_dir.clone() else {
+            return;
+        };
+        if !git_engine::is_git_repo(&dir) {
+            return;
+        }
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let branches = git_engine::list_branches_detailed(&dir);
+            let _ = tx.send(WorkerEvent::LocalBranchesLoaded(branches));
+        });
+    }
+
+    pub(crate) fn load_remote_tree(&mut self) {
+        let Some(repo) = self.selected_repo().cloned() else {
+            return;
+        };
+        let branch = if self.target_branch.trim().is_empty() {
+            repo.default_branch.clone()
+        } else {
+            self.target_branch.trim().to_string()
+        };
+        self.spawn_api(move |t| {
+            github_api::list_repo_tree(t, &repo.full_name, &branch).map(WorkerEvent::RemoteTreeLoaded)
+        });
+    }
+
+    pub(crate) fn load_repo_settings(&mut self) {
+        let Some(repo) = self.selected_repo().cloned() else {
+            return;
+        };
+        self.spawn_api(move |t| {
+            github_api::get_repo_settings(t, &repo.full_name).map(WorkerEvent::RepoSettingsLoaded)
+        });
+    }
+
+    pub(crate) fn load_workflow_runs(&mut self) {
+        let Some(repo) = self.selected_repo().cloned() else {
+            return;
+        };
+        self.spawn_api(move |t| {
+            github_api::list_workflow_runs(t, &repo.full_name, 10)
+                .map(WorkerEvent::WorkflowRunsLoaded)
+        });
+    }
+
+    pub(crate) fn open_local_file_in_editor(&mut self, file_idx: usize) {
+        let Some(file) = self.files.get(file_idx).cloned() else {
+            return;
+        };
+        let id = format!("local:{}", file.rel_path);
+        if let Some(pos) = self.editor_tabs.iter().position(|t| t.id == id) {
+            self.active_editor_idx = Some(pos);
+            self.active_tab = CenterTab::Editor;
+            return;
+        }
+        let content = std::fs::read_to_string(&file.abs_path).unwrap_or_else(|_| {
+            scanner::read_preview(&file.abs_path, 256 * 1024)
+        });
+        let title = file
+            .abs_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| file.rel_path.clone());
+        self.editor_tabs.push(EditorTab {
+            id,
+            title,
+            path: file.rel_path,
+            is_remote: false,
+            remote_sha: None,
+            content: content.clone(),
+            saved_content: content,
+        });
+        self.active_editor_idx = Some(self.editor_tabs.len() - 1);
+        self.active_tab = CenterTab::Editor;
+    }
+
+    pub(crate) fn open_remote_file_in_editor(&mut self, path: String) {
+        let Some(repo) = self.selected_repo().cloned() else {
+            self.log(LogLevel::Warning, "Select a repository first");
+            return;
+        };
+        let branch = if self.target_branch.trim().is_empty() {
+            repo.default_branch.clone()
+        } else {
+            self.target_branch.trim().to_string()
+        };
+        self.spawn_api(move |t| {
+            let (content, sha) = github_api::get_remote_file(t, &repo.full_name, &path, &branch)?;
+            Ok(WorkerEvent::RemoteFileLoaded { path, content, sha })
+        });
+    }
+
+    pub(crate) fn save_active_editor_tab(&mut self, and_push: bool) {
+        let Some(idx) = self.active_editor_idx else {
+            return;
+        };
+        let Some(tab) = self.editor_tabs.get(idx).cloned() else {
+            return;
+        };
+        if tab.is_remote {
+            let Some(repo) = self.selected_repo().cloned() else {
+                self.log(LogLevel::Warning, "Select a repository first");
+                return;
+            };
+            let branch = if self.target_branch.trim().is_empty() {
+                repo.default_branch.clone()
+            } else {
+                self.target_branch.trim().to_string()
+            };
+            let msg = if self.commit_message.trim().is_empty() {
+                format!("chore: update {}", tab.path)
+            } else {
+                self.commit_message.trim().to_string()
+            };
+            let path = tab.path.clone();
+            let content = tab.content.clone();
+            let sha = tab.remote_sha.clone();
+            self.spawn_api(move |t| {
+                let new_sha = github_api::put_remote_file(
+                    t,
+                    &repo.full_name,
+                    &path,
+                    &content,
+                    &msg,
+                    &branch,
+                    sha.as_deref(),
+                )?;
+                Ok(WorkerEvent::RemoteFileSaved {
+                    path,
+                    sha: new_sha,
+                    message: msg,
+                })
+            });
+            return;
+        }
+
+        let Some(dir) = self.project_dir.clone() else {
+            self.log(LogLevel::Warning, "No local project loaded");
+            return;
+        };
+        match watcher::save_file(&dir, &tab.path, &tab.content) {
+            Ok(()) => {
+                if let Some(t) = self.editor_tabs.get_mut(idx) {
+                    t.saved_content = t.content.clone();
+                }
+                self.editor_ui.status_hint = format!("Saved {}", tab.path);
+                self.log(LogLevel::Success, format!("Saved {}", tab.path));
+                self.rescan_project();
+                if and_push {
+                    for f in &mut self.files {
+                        if f.rel_path == tab.path {
+                            f.selected = true;
+                        }
+                    }
+                    if self.commit_message.trim().is_empty() {
+                        self.commit_message = format!("chore: update {}", tab.path);
+                    }
+                    self.trigger_push(false);
+                }
+            }
+            Err(e) => {
+                self.editor_ui.status_hint = format!("Save error: {e}");
+                self.log(LogLevel::Error, format!("Save failed: {e:#}"));
+            }
+        }
+    }
+
+    pub(crate) fn handle_editor_action(&mut self, action: EditorAction) {
+        match action {
+            EditorAction::SaveActive => self.save_active_editor_tab(false),
+            EditorAction::SaveAndPushActive => self.save_active_editor_tab(true),
+            EditorAction::CloseTab(idx) => {
+                if idx < self.editor_tabs.len() {
+                    self.editor_tabs.remove(idx);
+                    if self.editor_tabs.is_empty() {
+                        self.active_editor_idx = None;
+                    } else if let Some(cur) = self.active_editor_idx {
+                        if cur >= self.editor_tabs.len() {
+                            self.active_editor_idx = Some(self.editor_tabs.len() - 1);
+                        }
+                    }
+                }
+            }
+            EditorAction::ReloadActive => {
+                if let Some(tab) = self.active_editor_idx.and_then(|i| self.editor_tabs.get(i)).cloned() {
+                    if tab.is_remote {
+                        self.open_remote_file_in_editor(tab.path);
+                    } else if let Some(dir) = &self.project_dir {
+                        if let Ok(content) = std::fs::read_to_string(dir.join(&tab.path)) {
+                            if let Some(t) = self.editor_tabs.iter_mut().find(|x| x.id == tab.id) {
+                                t.content = content.clone();
+                                t.saved_content = content;
+                            }
+                            self.editor_ui.status_hint = format!("Reloaded {}", tab.path);
+                        }
+                    }
+                }
+            }
+            EditorAction::CopyPath(path) => {
+                self.editor_ui.status_hint = format!("Copied {path}");
+            }
+        }
+    }
+
+    pub(crate) fn handle_explorer_action(&mut self, action: ExplorerAction) {
+        match action {
+            ExplorerAction::OpenLocalFile(idx) => {
+                self.selected_file_idx = Some(idx);
+                self.update_selected_file_views();
+                self.open_local_file_in_editor(idx);
+            }
+            ExplorerAction::OpenRemoteFile(path) => {
+                self.open_remote_file_in_editor(path);
+            }
+            ExplorerAction::CreateFile { parent, name, is_remote } => {
+                let rel = if parent.trim().is_empty() {
+                    name.trim().to_string()
+                } else {
+                    format!("{}/{}", parent.trim_end_matches('/'), name.trim())
+                };
+                if is_remote {
+                    let Some(repo) = self.selected_repo().cloned() else {
+                        self.log(LogLevel::Warning, "Select a repository first");
+                        return;
+                    };
+                    let branch = if self.target_branch.trim().is_empty() {
+                        repo.default_branch.clone()
+                    } else {
+                        self.target_branch.trim().to_string()
+                    };
+                    let msg = format!("feat: create {rel}");
+                    self.spawn_api(move |t| {
+                        let sha = github_api::put_remote_file(t, &repo.full_name, &rel, "", &msg, &branch, None)?;
+                        Ok(WorkerEvent::RemoteFileSaved { path: rel, sha, message: msg })
+                    });
+                } else if let Some(dir) = self.project_dir.clone() {
+                    match watcher::create_file(&dir, &rel, "") {
+                        Ok(_) => {
+                            self.log(LogLevel::Success, format!("Created {rel}"));
+                            self.rescan_project();
+                        }
+                        Err(e) => self.log(LogLevel::Error, format!("{e:#}")),
+                    }
+                }
+            }
+            ExplorerAction::CreateFolder { parent, name } => {
+                let rel = if parent.trim().is_empty() {
+                    name.trim().to_string()
+                } else {
+                    format!("{}/{}", parent.trim_end_matches('/'), name.trim())
+                };
+                if let Some(dir) = self.project_dir.clone() {
+                    match watcher::create_dir(&dir, &rel) {
+                        Ok(_) => {
+                            self.log(LogLevel::Success, format!("Created folder {rel}"));
+                            self.rescan_project();
+                        }
+                        Err(e) => self.log(LogLevel::Error, format!("{e:#}")),
+                    }
+                }
+            }
+            ExplorerAction::RenamePath { old_path, new_path, is_remote } => {
+                if is_remote {
+                    self.log(LogLevel::Warning, "Remote rename: use local workspace or delete & recreate");
+                } else if let Some(dir) = self.project_dir.clone() {
+                    match watcher::rename_path(&dir, &old_path, &new_path) {
+                        Ok(_) => {
+                            self.log(LogLevel::Success, format!("Renamed {old_path} -> {new_path}"));
+                            self.rescan_project();
+                        }
+                        Err(e) => self.log(LogLevel::Error, format!("{e:#}")),
+                    }
+                }
+            }
+            ExplorerAction::DeletePath { path, is_remote } => {
+                if is_remote {
+                    let Some(repo) = self.selected_repo().cloned() else {
+                        return;
+                    };
+                    let Some(entry) = self.remote_tree.iter().find(|e| e.path == path).cloned() else {
+                        return;
+                    };
+                    let branch = if self.target_branch.trim().is_empty() {
+                        repo.default_branch.clone()
+                    } else {
+                        self.target_branch.trim().to_string()
+                    };
+                    let msg = format!("chore: delete {path}");
+                    self.spawn_api(move |t| {
+                        github_api::delete_remote_file(t, &repo.full_name, &path, &msg, &branch, &entry.sha)?;
+                        Ok(WorkerEvent::RemoteTreeLoaded(
+                            github_api::list_repo_tree(t, &repo.full_name, &branch)?,
+                        ))
+                    });
+                } else if let Some(dir) = self.project_dir.clone() {
+                    match watcher::delete_path(&dir, &path) {
+                        Ok(()) => {
+                            self.log(LogLevel::Success, format!("Deleted {path}"));
+                            self.rescan_project();
+                        }
+                        Err(e) => self.log(LogLevel::Error, format!("{e:#}")),
+                    }
+                }
+            }
+            ExplorerAction::DuplicateLocal(path) => {
+                if let Some(dir) = self.project_dir.clone() {
+                    match watcher::duplicate_file(&dir, &path) {
+                        Ok(dest) => {
+                            self.log(LogLevel::Success, format!("Duplicated to {}", dest.display()));
+                            self.rescan_project();
+                        }
+                        Err(e) => self.log(LogLevel::Error, format!("{e:#}")),
+                    }
+                }
+            }
+            ExplorerAction::AddToGitignore(pattern) => {
+                if let Some(dir) = self.project_dir.clone() {
+                    match git_engine::append_gitignore_entry(&dir, &pattern) {
+                        Ok(()) => {
+                            self.log(LogLevel::Success, format!("Added '{pattern}' to .gitignore"));
+                            self.rescan_project();
+                        }
+                        Err(e) => self.log(LogLevel::Error, format!("{e:#}")),
+                    }
+                }
+            }
+            ExplorerAction::CopyPath(path) => {
+                self.log(LogLevel::Info, format!("Copied path: {path}"));
+            }
+        }
+    }
+
+    pub(crate) fn handle_repo_control_action(&mut self, action: RepoControlAction) {
+        match action {
+            RepoControlAction::ReloadSettings => self.load_repo_settings(),
+            RepoControlAction::SaveSettings(settings) => {
+                self.spawn_api(move |t| {
+                    github_api::update_repo_settings(t, &settings).map(WorkerEvent::RepoSettingsUpdated)
+                });
+            }
+            RepoControlAction::ReloadWorkflows => self.load_workflow_runs(),
+            RepoControlAction::RerunWorkflow(run_id) => {
+                let Some(repo) = self.selected_repo().cloned() else {
+                    return;
+                };
+                self.spawn_api(move |t| {
+                    github_api::rerun_workflow_run(t, &repo.full_name, run_id)?;
+                    github_api::list_workflow_runs(t, &repo.full_name, 10)
+                        .map(WorkerEvent::WorkflowRunsLoaded)
+                });
+            }
+            RepoControlAction::ReloadBranches => self.refresh_local_branches(),
+            RepoControlAction::CreateBranch { name, checkout } => {
+                self.run_branch_op(move |dir, tx| git_engine::create_branch(dir, &name, checkout, |e| { let _ = tx.send(WorkerEvent::Log(e)); }));
+            }
+            RepoControlAction::SwitchBranch(name) => {
+                self.run_branch_op(move |dir, tx| git_engine::switch_branch(dir, &name, |e| { let _ = tx.send(WorkerEvent::Log(e)); }));
+            }
+            RepoControlAction::DeleteBranch { name, force } => {
+                self.run_branch_op(move |dir, tx| git_engine::delete_branch(dir, &name, force, |e| { let _ = tx.send(WorkerEvent::Log(e)); }));
+            }
+            RepoControlAction::RenameBranch { old_name, new_name } => {
+                self.run_branch_op(move |dir, tx| git_engine::rename_branch(dir, &old_name, &new_name, |e| { let _ = tx.send(WorkerEvent::Log(e)); }));
+            }
+            RepoControlAction::ApplyStash { stash_ref, pop } => {
+                self.run_branch_op(move |dir, tx| git_engine::apply_stash_ref(dir, &stash_ref, pop, |e| { let _ = tx.send(WorkerEvent::Log(e)); }));
+            }
+            RepoControlAction::DropStash(stash_ref) => {
+                self.run_branch_op(move |dir, tx| git_engine::drop_stash_ref(dir, &stash_ref, |e| { let _ = tx.send(WorkerEvent::Log(e)); }));
+            }
+            RepoControlAction::CopyUrl(url) => {
+                self.last_url = Some(url.clone());
+                self.log(LogLevel::Info, format!("Copied URL: {url}"));
+            }
+        }
+    }
+
+    fn run_branch_op(
+        &mut self,
+        op: impl FnOnce(&std::path::Path, &std::sync::mpsc::Sender<WorkerEvent>) -> anyhow::Result<String>
+            + Send
+            + 'static,
+    ) {
+        let Some(dir) = self.project_dir.clone() else {
+            self.log(LogLevel::Warning, "No local project loaded");
+            return;
+        };
+        self.busy = true;
+        self.console_open = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || match op(&dir, &tx) {
+            Ok(msg) => {
+                let _ = tx.send(WorkerEvent::SyncCompleted(msg));
+            }
+            Err(e) => {
+                let _ = tx.send(WorkerEvent::PushFailed(format!("{e:#}")));
+            }
+        });
+    }
+
+    pub(crate) fn run_terminal_command(&mut self, raw_cmd: String) {
+        let cmd = raw_cmd.trim().to_string();
+        if cmd.is_empty() {
+            return;
+        }
+        let Some(dir) = self.project_dir.clone() else {
+            self.log(LogLevel::Warning, "Open a local project to run git commands");
+            return;
+        };
+        config::push_recent(&mut self.cfg.command_history, cmd.clone(), 50);
+        let _ = config::save_config(&self.cfg);
+        let token = self.active_token.clone();
+        self.busy = true;
+        self.console_open = true;
+        self.log(LogLevel::Command, format!("$ git {cmd}"));
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let (stdout, stderr, success) =
+                git_engine::run_custom_git_command(&dir, &cmd, token.as_deref());
+            let _ = tx.send(WorkerEvent::CommandOutput {
+                command: cmd,
+                stdout,
+                stderr,
+                success,
+            });
+        });
+    }
+
+    pub(crate) fn handle_palette_action(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::OpenFolder => {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    self.load_dropped_path(dir);
+                }
+            }
+            PaletteAction::OpenPatch => {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter("Patch / Diff", &["patch", "diff"])
+                    .pick_files()
+                {
+                    self.load_patch_files(files);
+                }
+            }
+            PaletteAction::Rescan => self.rescan_project(),
+            PaletteAction::ToggleLog => self.console_open = !self.console_open,
+            PaletteAction::ToggleTheme => self.toggle_theme(),
+            PaletteAction::SwitchTab(tab) => {
+                self.active_tab = tab;
+                if tab == CenterTab::RepoControl {
+                    self.load_repo_settings();
+                    self.load_workflow_runs();
+                    self.refresh_local_branches();
+                }
+            }
+            PaletteAction::RunSync(op) => self.run_sync_op(op),
+            PaletteAction::OpenSettings => self.settings_open = true,
+            PaletteAction::PushDryRun => self.trigger_push(true),
+            PaletteAction::PushNow => self.trigger_push(false),
+        }
+    }
+
+    pub(crate) fn paste_patch_from_clipboard(&mut self, text: &str) {
+        match patch::parse_pasted_patch(text, "clipboard.patch", self.cfg.scan_secrets_before_push) {
+            Ok(parsed) => {
+                self.commit_message = parsed.suggested_commit_message();
+                if let Some(desc) = &parsed.description {
+                    self.commit_description = desc.clone();
+                }
+                self.patch_apply_method = if parsed.is_mbox {
+                    PatchApplyMethod::GitAm
+                } else {
+                    PatchApplyMethod::ApplyAndCommit
+                };
+                self.patch_conflicts.clear();
+                self.loaded_patches.push(parsed);
+                self.selected_patch_idx = Some(self.loaded_patches.len() - 1);
+                self.active_tab = CenterTab::Patch;
+                self.log(LogLevel::Success, "Imported patch from clipboard");
+            }
+            Err(e) => self.log(LogLevel::Error, format!("Clipboard patch error: {e:#}")),
+        }
     }
 }

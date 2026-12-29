@@ -336,3 +336,175 @@ impl ParsedPatch {
         format!("fix: apply {stem}")
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct PatchConflict {
+    pub file: String,
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+/// Parse `git apply` / `git am` stderr lines into structured conflict diagnostics.
+pub fn parse_apply_conflicts(stderr: &str) -> Vec<PatchConflict> {
+    let mut conflicts = Vec::new();
+
+    for raw_line in stderr.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        if let Some(rest) = line.strip_prefix("error: patch failed: ") {
+            let (file, line_no) = match rest.rsplit_once(':') {
+                Some((path, num)) => match num.trim().parse::<usize>() {
+                    Ok(n) => (path.trim().to_string(), Some(n)),
+                    Err(_) => (rest.trim().to_string(), None),
+                },
+                None => (rest.trim().to_string(), None),
+            };
+            conflicts.push(PatchConflict {
+                file,
+                line: line_no,
+                message: line.to_string(),
+            });
+        } else if let Some(rest) = line
+            .strip_prefix("error: ")
+            .and_then(|s| s.strip_suffix(": patch does not apply"))
+        {
+            conflicts.push(PatchConflict {
+                file: rest.trim().to_string(),
+                line: None,
+                message: line.to_string(),
+            });
+        } else if line.starts_with("CONFLICT (") {
+            if let Some((_, file_part)) = line.rsplit_once(" in ") {
+                conflicts.push(PatchConflict {
+                    file: file_part.trim().to_string(),
+                    line: None,
+                    message: line.to_string(),
+                });
+            }
+        }
+    }
+
+    conflicts
+}
+
+/// Persist pasted patch text to a temp file and parse it into a `ParsedPatch`.
+pub fn parse_pasted_patch(raw_text: &str, label: &str, scan_secrets: bool) -> Result<ParsedPatch> {
+    if raw_text.trim().is_empty() {
+        anyhow::bail!("Pasted patch text is empty");
+    }
+
+    let ts = chrono::Local::now().timestamp_millis();
+    let temp_name = format!("gitpush-paste-{ts}.patch");
+    let temp_path = std::env::temp_dir().join(&temp_name);
+
+    fs::write(&temp_path, raw_text)
+        .with_context(|| format!("Failed to write temp patch file: {}", temp_path.display()))?;
+
+    let size_bytes = raw_text.len() as u64;
+    let file_name = if label.trim().is_empty() {
+        temp_name
+    } else {
+        label.trim().to_string()
+    };
+
+    Ok(parse_patch_text(
+        file_name,
+        temp_path,
+        size_bytes,
+        raw_text.to_string(),
+        scan_secrets,
+    ))
+}
+
+/// Swap a patch up (`delta = -1`) or down (`delta = +1`) in the queue, returning its new index.
+pub fn move_patch(patches: &mut Vec<ParsedPatch>, idx: usize, delta: isize) -> Option<usize> {
+    if idx >= patches.len() || delta == 0 {
+        return None;
+    }
+
+    let target = if delta < 0 {
+        idx.checked_sub(delta.unsigned_abs())?
+    } else {
+        idx.checked_add(delta as usize)?
+    };
+
+    if target >= patches.len() {
+        return None;
+    }
+
+    patches.swap(idx, target);
+    Some(target)
+}
+
+/// Split a unified diff into `(header_summary, hunk_text)` pairs at each `@@ ` line.
+pub fn extract_hunks(raw_patch: &str) -> Vec<(String, String)> {
+    let mut hunks: Vec<(String, String)> = Vec::new();
+    let mut current_file: Option<String> = None;
+    let mut current_header: Option<String> = None;
+    let mut current_lines: Vec<&str> = Vec::new();
+    let mut in_hunk = false;
+
+    for line in raw_patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(header) = current_header.take() {
+                hunks.push((header, current_lines.join("\n")));
+                current_lines.clear();
+            }
+            let path = rest
+                .split_whitespace()
+                .nth(1)
+                .map(strip_diff_prefix)
+                .unwrap_or_else(|| rest.trim().to_string());
+            current_file = Some(path);
+            in_hunk = false;
+            continue;
+        }
+
+        if !in_hunk {
+            if let Some(new_p) = line.strip_prefix("+++ ") {
+                let clean = strip_diff_prefix(new_p);
+                if clean != "/dev/null" {
+                    current_file = Some(clean);
+                }
+                continue;
+            }
+        }
+
+        if line.starts_with("@@ ") {
+            if let Some(header) = current_header.take() {
+                hunks.push((header, current_lines.join("\n")));
+                current_lines.clear();
+            }
+            let summary = match current_file.as_deref() {
+                Some(file) => format!("{file}: {line}"),
+                None => line.to_string(),
+            };
+            current_header = Some(summary);
+            current_lines.push(line);
+            in_hunk = true;
+            continue;
+        }
+
+        if in_hunk {
+            if line.starts_with("From ") || line == "-- " {
+                if let Some(header) = current_header.take() {
+                    hunks.push((header, current_lines.join("\n")));
+                    current_lines.clear();
+                }
+                in_hunk = false;
+            } else {
+                current_lines.push(line);
+            }
+        }
+    }
+
+    if let Some(header) = current_header.take() {
+        hunks.push((header, current_lines.join("\n")));
+    }
+
+    hunks
+}
+
