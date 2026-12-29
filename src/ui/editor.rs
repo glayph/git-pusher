@@ -6,23 +6,78 @@ use eframe::egui::{
     ScrollArea, Stroke, TextEdit, TextWrapMode,
 };
 
-const ACCENT: Color32 = Color32::from_rgb(56, 139, 253);
-const ACCENT_GREEN: Color32 = Color32::from_rgb(46, 160, 67);
-const COLOR_DIRTY: Color32 = Color32::from_rgb(210, 153, 34);
-const COLOR_REMOTE: Color32 = Color32::from_rgb(88, 166, 255);
-const COLOR_LOCAL: Color32 = Color32::from_rgb(63, 185, 80);
-const COLOR_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
-const COLOR_GUTTER_TEXT: Color32 = Color32::from_rgb(110, 118, 129);
-const BG_TAB_BAR: Color32 = Color32::from_rgb(22, 27, 34);
-const BG_TAB_ACTIVE: Color32 = Color32::from_rgb(30, 35, 42);
-const BG_TAB_INACTIVE: Color32 = Color32::from_rgb(22, 27, 34);
-const BG_TOOLBAR: Color32 = Color32::from_rgb(26, 31, 39);
-const BG_FIND_BAR: Color32 = Color32::from_rgb(20, 25, 31);
-const BG_EDITOR: Color32 = Color32::from_rgb(13, 17, 23);
-const BG_GUTTER: Color32 = Color32::from_rgb(18, 22, 29);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(48, 54, 61);
-
 const EDITOR_FONT_SIZE: f32 = 13.0;
+const EDITOR_VERTICAL_MARGIN: f32 = 6.0;
+const EDITOR_HORIZONTAL_MARGIN: f32 = 8.0;
+
+struct EditorPalette {
+    accent: Color32,
+    accent_green: Color32,
+    dirty: Color32,
+    remote: Color32,
+    local: Color32,
+    text_active: Color32,
+    text_muted: Color32,
+    gutter_text: Color32,
+    bg_tab_bar: Color32,
+    bg_tab_active: Color32,
+    bg_tab_inactive: Color32,
+    bg_toolbar: Color32,
+    bg_find_bar: Color32,
+    bg_find_outer: Color32,
+    bg_editor: Color32,
+    bg_gutter: Color32,
+    border_subtle: Color32,
+    divider: Color32,
+}
+
+impl EditorPalette {
+    fn from_dark(dark: bool) -> Self {
+        if dark {
+            Self {
+                accent: Color32::from_rgb(56, 139, 253),
+                accent_green: Color32::from_rgb(46, 160, 67),
+                dirty: Color32::from_rgb(210, 153, 34),
+                remote: Color32::from_rgb(88, 166, 255),
+                local: Color32::from_rgb(63, 185, 80),
+                text_active: Color32::from_rgb(240, 246, 252),
+                text_muted: Color32::from_rgb(139, 148, 158),
+                gutter_text: Color32::from_rgb(110, 118, 129),
+                bg_tab_bar: Color32::from_rgb(22, 27, 34),
+                bg_tab_active: Color32::from_rgb(33, 39, 48),
+                bg_tab_inactive: Color32::from_rgb(22, 27, 34),
+                bg_toolbar: Color32::from_rgb(26, 31, 39),
+                bg_find_bar: Color32::from_rgb(24, 30, 38),
+                bg_find_outer: Color32::from_rgb(17, 22, 28),
+                bg_editor: Color32::from_rgb(13, 17, 23),
+                bg_gutter: Color32::from_rgb(18, 22, 29),
+                border_subtle: Color32::from_rgb(48, 54, 61),
+                divider: Color32::from_rgb(42, 48, 56),
+            }
+        } else {
+            Self {
+                accent: Color32::from_rgb(9, 105, 218),
+                accent_green: Color32::from_rgb(31, 136, 61),
+                dirty: Color32::from_rgb(181, 116, 0),
+                remote: Color32::from_rgb(9, 105, 218),
+                local: Color32::from_rgb(26, 127, 55),
+                text_active: Color32::from_rgb(31, 35, 40),
+                text_muted: Color32::from_rgb(101, 109, 118),
+                gutter_text: Color32::from_rgb(128, 136, 146),
+                bg_tab_bar: Color32::from_rgb(240, 242, 245),
+                bg_tab_active: Color32::from_rgb(255, 255, 255),
+                bg_tab_inactive: Color32::from_rgb(232, 236, 241),
+                bg_toolbar: Color32::from_rgb(246, 248, 250),
+                bg_find_bar: Color32::from_rgb(255, 255, 255),
+                bg_find_outer: Color32::from_rgb(240, 243, 246),
+                bg_editor: Color32::from_rgb(255, 255, 255),
+                bg_gutter: Color32::from_rgb(246, 248, 250),
+                border_subtle: Color32::from_rgb(208, 215, 222),
+                divider: Color32::from_rgb(216, 222, 228),
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorAction {
@@ -62,12 +117,14 @@ pub fn render_editor(
     active_idx: &mut Option<usize>,
     state: &mut EditorUiState,
 ) -> Option<EditorAction> {
+    let dark = ui.visuals().dark_mode;
+    let palette = EditorPalette::from_dark(dark);
     let mut action: Option<EditorAction> = None;
 
     if tabs.is_empty() {
         *active_idx = None;
         Frame::none()
-            .fill(BG_EDITOR)
+            .fill(palette.bg_editor)
             .inner_margin(Margin::same(24.0))
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
@@ -76,13 +133,13 @@ pub fn render_editor(
                         RichText::new("No open editor tabs")
                             .size(16.0)
                             .strong()
-                            .color(COLOR_MUTED),
+                            .color(palette.text_muted),
                     );
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("Open a local or remote file to begin editing.")
                             .small()
-                            .color(COLOR_GUTTER_TEXT),
+                            .color(palette.gutter_text),
                     );
                 });
             });
@@ -124,53 +181,53 @@ pub fn render_editor(
     let mut tab_to_close: Option<usize> = None;
 
     Frame::none()
-        .fill(BG_TAB_BAR)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .inner_margin(Margin::symmetric(6.0, 4.0))
+        .fill(palette.bg_tab_bar)
+        .stroke(Stroke::new(1.0, palette.border_subtle))
+        .inner_margin(Margin::symmetric(6.0, 5.0))
         .show(ui, |ui| {
             ScrollArea::horizontal()
                 .id_salt("editor_tab_bar_scroll")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.spacing_mut().item_spacing.x = 5.0;
                         for (idx, tab) in tabs.iter().enumerate() {
                             let is_active = idx == current_idx;
                             let is_dirty = tab.is_dirty();
                             let fill = if is_active {
-                                BG_TAB_ACTIVE
+                                palette.bg_tab_active
                             } else {
-                                BG_TAB_INACTIVE
+                                palette.bg_tab_inactive
                             };
                             let border = if is_active {
-                                Stroke::new(1.0, ACCENT)
+                                Stroke::new(1.0, palette.accent)
                             } else {
-                                Stroke::new(1.0, BORDER_SUBTLE)
+                                Stroke::new(1.0, palette.border_subtle)
                             };
 
                             Frame::none()
                                 .fill(fill)
                                 .stroke(border)
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(Margin::symmetric(8.0, 3.0))
+                                .rounding(Rounding::same(5.0))
+                                .inner_margin(Margin::symmetric(9.0, 4.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 5.0;
 
                                         let (badge, badge_color) = if tab.is_remote {
-                                            ("[R]", COLOR_REMOTE)
+                                            ("[R]", palette.remote)
                                         } else {
-                                            ("[L]", COLOR_LOCAL)
+                                            ("[L]", palette.local)
                                         };
                                         let title_color = if is_active {
-                                            Color32::WHITE
+                                            palette.text_active
                                         } else {
-                                            COLOR_MUTED
+                                            palette.text_muted
                                         };
 
                                         let resp = ui
                                             .horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                ui.spacing_mut().item_spacing.x = 5.0;
                                                 ui.add(
                                                     Label::new(
                                                         RichText::new(badge)
@@ -192,9 +249,10 @@ pub fn render_editor(
                                                 if is_dirty {
                                                     ui.add(
                                                         Label::new(
-                                                            RichText::new("*")
+                                                            RichText::new("●")
+                                                                .small()
                                                                 .strong()
-                                                                .color(COLOR_DIRTY),
+                                                                .color(palette.dirty),
                                                         )
                                                         .wrap_mode(TextWrapMode::Extend),
                                                     );
@@ -211,12 +269,12 @@ pub fn render_editor(
                                         let close_btn = ui
                                             .add(
                                                 Button::new(
-                                                    RichText::new("x")
+                                                    RichText::new("×")
                                                         .small()
-                                                        .monospace()
-                                                        .color(COLOR_MUTED),
+                                                        .color(palette.text_muted),
                                                 )
-                                                .frame(false),
+                                                .frame(false)
+                                                .min_size(egui::vec2(16.0, 16.0)),
                                             )
                                             .on_hover_text("Close tab");
                                         if close_btn.clicked() {
@@ -244,15 +302,18 @@ pub fn render_editor(
     let char_count = tab.content.chars().count();
 
     Frame::none()
-        .fill(BG_TOOLBAR)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-        .inner_margin(Margin::symmetric(8.0, 4.0))
+        .fill(palette.bg_toolbar)
+        .stroke(Stroke::new(1.0, palette.border_subtle))
+        .inner_margin(Margin::symmetric(8.0, 5.0))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
                 if ui
-                    .add(Button::new(RichText::new("Save (Ctrl+S)").small()).rounding(Rounding::same(4.0)))
+                    .add(
+                        Button::new(RichText::new("Save (Ctrl+S)").small())
+                            .rounding(Rounding::same(4.0)),
+                    )
                     .clicked()
                 {
                     action = Some(EditorAction::SaveActive);
@@ -266,7 +327,7 @@ pub fn render_editor(
                                 .small()
                                 .color(Color32::WHITE),
                         )
-                        .fill(ACCENT_GREEN)
+                        .fill(palette.accent_green)
                         .rounding(Rounding::same(4.0)),
                     )
                     .clicked()
@@ -298,7 +359,10 @@ pub fn render_editor(
                 ui.separator();
 
                 if ui
-                    .add(Button::new(RichText::new("Copy path").small()).rounding(Rounding::same(4.0)))
+                    .add(
+                        Button::new(RichText::new("Copy path").small())
+                            .rounding(Rounding::same(4.0)),
+                    )
                     .clicked()
                 {
                     ui.ctx().copy_text(tab.path.clone());
@@ -307,38 +371,42 @@ pub fn render_editor(
                 }
 
                 if ui
-                    .add(Button::new(RichText::new("Copy all").small()).rounding(Rounding::same(4.0)))
+                    .add(
+                        Button::new(RichText::new("Copy all").small())
+                            .rounding(Rounding::same(4.0)),
+                    )
                     .clicked()
                 {
                     ui.ctx().copy_text(tab.content.clone());
                     state.status_hint = "Copied all content".to_string();
                 }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.separator();
+
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("{} lines / {} chars", line_count, char_count))
+                            .small()
+                            .monospace()
+                            .color(palette.text_muted),
+                    )
+                    .wrap_mode(TextWrapMode::Extend),
+                );
+
+                if !state.status_hint.is_empty() {
                     ui.add(
                         Label::new(
-                            RichText::new(format!("{} lines / {} chars", line_count, char_count))
+                            RichText::new(&state.status_hint)
                                 .small()
-                                .monospace()
-                                .color(COLOR_MUTED),
+                                .color(palette.dirty),
                         )
                         .wrap_mode(TextWrapMode::Extend),
                     );
-                    if !state.status_hint.is_empty() {
-                        ui.add(
-                            Label::new(
-                                RichText::new(&state.status_hint)
-                                    .small()
-                                    .color(COLOR_DIRTY),
-                            )
-                            .wrap_mode(TextWrapMode::Extend),
-                        );
-                    }
-                });
+                }
             });
         });
 
-    // 3. Collapsible Find & Replace bar
+    // 3. Collapsible Find & Replace bar inside subtle card frame
     if state.find_open {
         let match_count = if state.find_query.is_empty() {
             0
@@ -347,64 +415,108 @@ pub fn render_editor(
         };
 
         Frame::none()
-            .fill(BG_FIND_BAR)
-            .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+            .fill(palette.bg_find_outer)
             .inner_margin(Margin::symmetric(8.0, 5.0))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                Frame::none()
+                    .fill(palette.bg_find_bar)
+                    .stroke(Stroke::new(1.0, palette.border_subtle))
+                    .rounding(Rounding::same(6.0))
+                    .inner_margin(Margin::symmetric(10.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let right_reserve = 108.0_f32.min(ui.available_width() * 0.35);
+                            let left_width = (ui.available_width() - right_reserve).max(120.0);
 
-                    ui.label(RichText::new("Find:").small().color(COLOR_MUTED));
-                    ui.add(
-                        TextEdit::singleline(&mut state.find_query)
-                            .hint_text("Search...")
-                            .desired_width(160.0),
-                    );
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(left_width, 0.0),
+                                egui::Layout::left_to_right(egui::Align::Center)
+                                    .with_main_wrap(true),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
 
-                    ui.label(RichText::new("Replace:").small().color(COLOR_MUTED));
-                    ui.add(
-                        TextEdit::singleline(&mut state.replace_query)
-                            .hint_text("Replace with...")
-                            .desired_width(160.0),
-                    );
+                                    ui.label(
+                                        RichText::new("Find:").small().color(palette.text_muted),
+                                    );
+                                    ui.add(
+                                        TextEdit::singleline(&mut state.find_query)
+                                            .hint_text("Search...")
+                                            .desired_width(150.0),
+                                    );
 
-                    let can_replace = !state.find_query.is_empty() && match_count > 0;
-                    if ui
-                        .add_enabled(
-                            can_replace,
-                            Button::new(RichText::new("Replace all").small())
-                                .rounding(Rounding::same(4.0)),
-                        )
-                        .clicked()
-                    {
-                        let replaced = tab.content.matches(&state.find_query).count();
-                        tab.content = tab.content.replace(&state.find_query, &state.replace_query);
-                        state.status_hint = format!("Replaced {} occurrence(s)", replaced);
-                    }
+                                    ui.label(
+                                        RichText::new("Replace:")
+                                            .small()
+                                            .color(palette.text_muted),
+                                    );
+                                    ui.add(
+                                        TextEdit::singleline(&mut state.replace_query)
+                                            .hint_text("Replace with...")
+                                            .desired_width(150.0),
+                                    );
 
-                    let count_label = if state.find_query.is_empty() {
-                        "0 matches".to_string()
-                    } else if match_count == 1 {
-                        "1 match".to_string()
-                    } else {
-                        format!("{} matches", match_count)
-                    };
-                    ui.add(
-                        Label::new(RichText::new(count_label).small().color(COLOR_MUTED))
-                            .wrap_mode(TextWrapMode::Extend),
-                    );
+                                    let can_replace =
+                                        !state.find_query.is_empty() && match_count > 0;
+                                    if ui
+                                        .add_enabled(
+                                            can_replace,
+                                            Button::new(RichText::new("Replace all").small())
+                                                .rounding(Rounding::same(4.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        let replaced =
+                                            tab.content.matches(&state.find_query).count();
+                                        tab.content = tab
+                                            .content
+                                            .replace(&state.find_query, &state.replace_query);
+                                        state.status_hint =
+                                            format!("Replaced {} occurrence(s)", replaced);
+                                    }
+                                },
+                            );
 
-                    if ui
-                        .add(
-                            Button::new(RichText::new("x").small().monospace().color(COLOR_MUTED))
-                                .frame(false),
-                        )
-                        .on_hover_text("Close Find & Replace (Ctrl+F)")
-                        .clicked()
-                    {
-                        state.find_open = false;
-                    }
-                });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+
+                                    if ui
+                                        .add(
+                                            Button::new(
+                                                RichText::new("×")
+                                                    .small()
+                                                    .color(palette.text_muted),
+                                            )
+                                            .frame(false)
+                                            .min_size(egui::vec2(18.0, 18.0)),
+                                        )
+                                        .on_hover_text("Close Find & Replace (Ctrl+F)")
+                                        .clicked()
+                                    {
+                                        state.find_open = false;
+                                    }
+
+                                    let count_label = if state.find_query.is_empty() {
+                                        "0 matches".to_string()
+                                    } else if match_count == 1 {
+                                        "1 match".to_string()
+                                    } else {
+                                        format!("{} matches", match_count)
+                                    };
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(count_label)
+                                                .small()
+                                                .monospace()
+                                                .color(palette.text_muted),
+                                        )
+                                        .wrap_mode(TextWrapMode::Extend),
+                                    );
+                                },
+                            );
+                        });
+                    });
             });
     }
 
@@ -412,10 +524,11 @@ pub fn render_editor(
     let font_id = FontId::monospace(EDITOR_FONT_SIZE);
     let updated_line_count = tab.content.split('\n').count().max(1);
     let gutter_digits = updated_line_count.to_string().len().max(3);
+    let shared_margin = Margin::symmetric(EDITOR_HORIZONTAL_MARGIN, EDITOR_VERTICAL_MARGIN);
 
     Frame::none()
-        .fill(BG_EDITOR)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(palette.bg_editor)
+        .stroke(Stroke::new(1.0, palette.border_subtle))
         .inner_margin(Margin::same(0.0))
         .show(ui, |ui| {
             let scroll = if state.wrap_lines {
@@ -428,8 +541,9 @@ pub fn render_editor(
                 .id_salt(("editor_code_scroll", &tab.id))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.style_mut().override_font_id = Some(font_id.clone());
                     ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
                         if state.show_line_numbers {
                             let mut gutter_text =
@@ -442,19 +556,30 @@ pub fn render_editor(
                                 let _ = write!(gutter_text, "{:>width$}", n, width = gutter_digits);
                             }
 
-                            Frame::none()
-                                .fill(BG_GUTTER)
-                                .inner_margin(Margin::symmetric(8.0, 4.0))
+                            let gutter_resp = Frame::none()
+                                .fill(palette.bg_gutter)
+                                .inner_margin(shared_margin)
                                 .show(ui, |ui| {
                                     ui.add(
                                         Label::new(
                                             RichText::new(gutter_text)
                                                 .font(font_id.clone())
-                                                .color(COLOR_GUTTER_TEXT),
+                                                .color(palette.gutter_text),
                                         )
+                                        .selectable(false)
                                         .wrap_mode(TextWrapMode::Extend),
                                     );
-                                });
+                                })
+                                .response;
+
+                            let divider_x = gutter_resp.rect.right();
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(divider_x, gutter_resp.rect.top()),
+                                    egui::pos2(divider_x, gutter_resp.rect.bottom()),
+                                ],
+                                Stroke::new(1.0, palette.divider),
+                            );
                         }
 
                         let editor_width = if state.wrap_lines {
@@ -478,7 +603,7 @@ pub fn render_editor(
                             .desired_rows(28)
                             .desired_width(editor_width)
                             .frame(false)
-                            .margin(Margin::symmetric(8.0, 4.0));
+                            .margin(shared_margin);
 
                         ui.add(text_edit);
                     });

@@ -13,12 +13,110 @@ const COLOR_ADD: Color32 = Color32::from_rgb(63, 185, 80);
 const COLOR_MOD: Color32 = Color32::from_rgb(210, 153, 34);
 const COLOR_DEL: Color32 = Color32::from_rgb(248, 81, 73);
 const COLOR_NEW: Color32 = Color32::from_rgb(88, 166, 255);
-const COLOR_HUNK: Color32 = Color32::from_rgb(121, 192, 255);
-const COLOR_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
-const BG_ADD: Color32 = Color32::from_rgba_unmultiplied(46, 160, 67, 28);
-const BG_DEL: Color32 = Color32::from_rgba_unmultiplied(248, 81, 73, 28);
-const BG_WARN: Color32 = Color32::from_rgba_unmultiplied(210, 153, 34, 34);
-const BG_CARD: Color32 = Color32::from_rgb(30, 35, 42);
+
+fn card_bg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(30, 35, 42)
+    } else {
+        Color32::from_rgb(240, 243, 246)
+    }
+}
+
+fn card_stroke(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(48, 54, 61)
+    } else {
+        Color32::from_rgb(208, 215, 222)
+    }
+}
+
+fn muted_fg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(139, 148, 158)
+    } else {
+        Color32::from_rgb(87, 96, 106)
+    }
+}
+
+fn brand_fg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(24, 30, 38)
+    }
+}
+
+fn add_bg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgba_unmultiplied(46, 160, 67, 30)
+    } else {
+        Color32::from_rgba_unmultiplied(46, 160, 67, 38)
+    }
+}
+
+fn del_bg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgba_unmultiplied(248, 81, 73, 30)
+    } else {
+        Color32::from_rgba_unmultiplied(248, 81, 73, 34)
+    }
+}
+
+fn warn_bg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgba_unmultiplied(210, 153, 34, 34)
+    } else {
+        Color32::from_rgba_unmultiplied(210, 153, 34, 42)
+    }
+}
+
+fn hunk_fg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(121, 192, 255)
+    } else {
+        Color32::from_rgb(9, 105, 218)
+    }
+}
+
+fn hunk_bg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgba_unmultiplied(56, 139, 253, 24)
+    } else {
+        Color32::from_rgba_unmultiplied(9, 105, 218, 22)
+    }
+}
+
+fn selected_card_bg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(38, 62, 92)
+    } else {
+        Color32::from_rgb(218, 233, 255)
+    }
+}
+
+fn add_fg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        COLOR_ADD
+    } else {
+        Color32::from_rgb(26, 127, 55)
+    }
+}
+
+fn del_fg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        COLOR_DEL
+    } else {
+        Color32::from_rgb(207, 34, 46)
+    }
+}
+
+fn mod_fg(ui: &egui::Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        COLOR_MOD
+    } else {
+        Color32::from_rgb(154, 103, 0)
+    }
+}
 
 fn format_size(b: u64) -> String {
     match b {
@@ -29,47 +127,64 @@ fn format_size(b: u64) -> String {
 }
 
 fn field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
-    ui.label(RichText::new(label).small().color(COLOR_MUTED));
+    ui.label(RichText::new(label).small().color(muted_fg(ui)));
     ui.add(TextEdit::singleline(value).hint_text(hint).desired_width(f32::INFINITY));
 }
 
-fn status_color(status: FileStatus) -> Color32 {
+fn status_color(ui: &egui::Ui, status: FileStatus) -> Color32 {
     match status {
-        FileStatus::Added => COLOR_ADD,
-        FileStatus::Modified => COLOR_MOD,
-        FileStatus::Deleted => COLOR_DEL,
+        FileStatus::Added => add_fg(ui),
+        FileStatus::Modified => mod_fg(ui),
+        FileStatus::Deleted => del_fg(ui),
         FileStatus::Untracked => COLOR_NEW,
-        FileStatus::Ignored => COLOR_MUTED,
+        FileStatus::Ignored => muted_fg(ui),
         FileStatus::Unchanged => Color32::from_rgb(110, 118, 129),
     }
 }
 
-fn patch_change_color(change: PatchChangeType) -> Color32 {
+fn patch_change_color(ui: &egui::Ui, change: PatchChangeType) -> Color32 {
     match change {
-        PatchChangeType::Added => COLOR_ADD,
-        PatchChangeType::Modified => COLOR_MOD,
-        PatchChangeType::Deleted => COLOR_DEL,
+        PatchChangeType::Added => add_fg(ui),
+        PatchChangeType::Modified => mod_fg(ui),
+        PatchChangeType::Deleted => del_fg(ui),
         PatchChangeType::Renamed => COLOR_NEW,
     }
 }
 
 fn render_diff_lines(ui: &mut egui::Ui, content: &str, max_lines: usize) {
+    let header_fg = if ui.visuals().dark_mode {
+        Color32::from_rgb(201, 209, 217)
+    } else {
+        Color32::from_rgb(36, 41, 47)
+    };
+    let context_fg = if ui.visuals().dark_mode {
+        Color32::from_rgb(190, 198, 208)
+    } else {
+        Color32::from_rgb(36, 41, 47)
+    };
+    let fg_hunk = hunk_fg(ui);
+    let fg_add = add_fg(ui);
+    let fg_del = del_fg(ui);
+    let bg_hunk = hunk_bg(ui);
+    let bg_add = add_bg(ui);
+    let bg_del = del_bg(ui);
+
     for line in content.lines().take(max_lines) {
         let mut text = RichText::new(line).monospace().size(12.5);
         let bg = if line.starts_with("+++ ") || line.starts_with("--- ") || line.starts_with("diff --git ") || line.starts_with("index ") {
-            text = text.strong().color(Color32::from_rgb(201, 209, 217));
+            text = text.strong().color(header_fg);
             None
         } else if line.starts_with("@@ ") {
-            text = text.color(COLOR_HUNK);
-            Some(Color32::from_rgba_unmultiplied(56, 139, 253, 24))
+            text = text.color(fg_hunk);
+            Some(bg_hunk)
         } else if line.starts_with('+') {
-            text = text.color(COLOR_ADD);
-            Some(BG_ADD)
+            text = text.color(fg_add);
+            Some(bg_add)
         } else if line.starts_with('-') {
-            text = text.color(COLOR_DEL);
-            Some(BG_DEL)
+            text = text.color(fg_del);
+            Some(bg_del)
         } else {
-            text = text.color(Color32::from_rgb(190, 198, 208));
+            text = text.color(context_fg);
             None
         };
 
@@ -99,6 +214,10 @@ fn apply_theme(ctx: &egui::Context, mode: ThemeMode) {
         visuals.panel_fill = Color32::from_rgb(22, 27, 34);
         visuals.window_fill = Color32::from_rgb(26, 31, 39);
         visuals.extreme_bg_color = Color32::from_rgb(13, 17, 23);
+    } else {
+        visuals.panel_fill = Color32::from_rgb(250, 251, 252);
+        visuals.window_fill = Color32::from_rgb(255, 255, 255);
+        visuals.extreme_bg_color = Color32::from_rgb(246, 248, 250);
     }
     ctx.set_visuals(visuals);
 
@@ -126,22 +245,36 @@ impl eframe::App for GitPushApp {
 
         self.handle_shortcuts(ctx);
 
-        egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.toolbar(ui));
+        let top_bottom_frame = egui::Frame::side_top_panel(&ctx.style())
+            .inner_margin(egui::Margin::symmetric(10.0, 6.0));
+        let side_frame = egui::Frame::side_top_panel(&ctx.style())
+            .inner_margin(egui::Margin::symmetric(10.0, 8.0));
+        let center_frame = egui::Frame::central_panel(&ctx.style())
+            .inner_margin(egui::Margin::symmetric(12.0, 8.0));
+
+        egui::TopBottomPanel::top("toolbar")
+            .frame(top_bottom_frame)
+            .show(ctx, |ui| self.toolbar(ui));
         egui::TopBottomPanel::bottom("log")
             .resizable(self.console_open)
+            .frame(top_bottom_frame)
             .show(ctx, |ui| self.log_view(ui));
         egui::SidePanel::left("files")
-            .default_width(290.0)
-            .width_range(220.0..=440.0)
+            .default_width(280.0)
+            .width_range(230.0..=440.0)
+            .frame(side_frame)
             .show(ctx, |ui| self.file_list(ui));
         egui::SidePanel::right("push")
             .resizable(true)
-            .default_width(290.0)
-            .width_range(250.0..=380.0)
+            .default_width(295.0)
+            .width_range(255.0..=400.0)
+            .frame(side_frame)
             .show(ctx, |ui| {
                 ScrollArea::vertical().show(ui, |ui| self.push_form(ui));
             });
-        egui::CentralPanel::default().show(ctx, |ui| self.content(ui));
+        egui::CentralPanel::default()
+            .frame(center_frame)
+            .show(ctx, |ui| self.content(ui));
         self.settings_window(ctx);
         if let Some(action) = terminal::render_command_palette(ctx, &mut self.terminal_state) {
             self.handle_palette_action(action);
@@ -219,9 +352,9 @@ impl GitPushApp {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(5.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("GitPush Studio").strong().color(Color32::WHITE));
+            ui.label(RichText::new("GitPush Studio").strong().color(brand_fg(ui)));
             ui.separator();
 
             if ui
@@ -263,7 +396,11 @@ impl GitPushApp {
             let patch_btn = if self.loaded_patches.is_empty() {
                 Button::new("Patch (.patch/.diff)")
             } else {
-                Button::new(format!("Patch ({})", self.loaded_patches.len())).fill(Color32::from_rgb(38, 79, 120))
+                Button::new(
+                    RichText::new(format!("Patch ({})", self.loaded_patches.len()))
+                        .color(Color32::WHITE),
+                )
+                .fill(Color32::from_rgb(38, 79, 120))
             };
             if ui
                 .add(patch_btn)
@@ -334,6 +471,9 @@ impl GitPushApp {
             if ui.button("Refresh").on_hover_text("Reload GitHub repositories").clicked() {
                 self.spawn_api(|t| Ok(WorkerEvent::ReposLoaded(github_api::list_repos(t)?)));
             }
+
+            ui.separator();
+
             if ui.button("⌘K").on_hover_text("Open Command Palette (Ctrl+K)").clicked() {
                 self.terminal_state.palette_open = true;
                 self.terminal_state.palette_query.clear();
@@ -384,7 +524,8 @@ impl GitPushApp {
                 "Settings"
             };
             let settings_btn = if self.active_token.is_none() {
-                Button::new(settings_label).fill(Color32::from_rgb(138, 90, 20))
+                Button::new(RichText::new(settings_label).color(Color32::WHITE))
+                    .fill(Color32::from_rgb(138, 90, 20))
             } else {
                 Button::new(settings_label)
             };
@@ -395,7 +536,6 @@ impl GitPushApp {
                 ui.spinner();
             }
         });
-        ui.add_space(5.0);
     }
 
     fn log_view(&mut self, ui: &mut egui::Ui) {
@@ -429,16 +569,16 @@ impl GitPushApp {
             if let Some(last) = self.logs.last() {
                 let first_line = last.message.lines().next().unwrap_or("");
                 let color = match last.level {
-                    LogLevel::Error => COLOR_DEL,
-                    LogLevel::Warning => COLOR_MOD,
-                    LogLevel::Success => COLOR_ADD,
-                    _ => COLOR_MUTED,
+                    LogLevel::Error => del_fg(ui),
+                    LogLevel::Warning => mod_fg(ui),
+                    LogLevel::Success => add_fg(ui),
+                    _ => muted_fg(ui),
                 };
                 ui.add(egui::Label::new(RichText::new(first_line).color(color)).truncate());
             }
         });
         if self.console_open {
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             if let Some(cmd) = terminal::render_terminal_bar(
                 ui,
                 &mut self.terminal_state,
@@ -458,10 +598,10 @@ impl GitPushApp {
                             .monospace()
                             .size(12.0);
                         ui.label(match e.level {
-                            LogLevel::Error => text.color(COLOR_DEL),
-                            LogLevel::Warning => text.color(COLOR_MOD),
-                            LogLevel::Success => text.color(COLOR_ADD),
-                            LogLevel::Command => text.color(COLOR_HUNK),
+                            LogLevel::Error => text.color(del_fg(ui)),
+                            LogLevel::Warning => text.color(mod_fg(ui)),
+                            LogLevel::Success => text.color(add_fg(ui)),
+                            LogLevel::Command => text.color(hunk_fg(ui)),
                             LogLevel::Info => text,
                         });
                     }
@@ -474,10 +614,11 @@ impl GitPushApp {
 
         // Loaded patches quick card when patches are present.
         if !self.loaded_patches.is_empty() {
+            let patch_card_fill = card_bg(ui);
             egui::Frame::none()
-                .fill(BG_CARD)
+                .fill(patch_card_fill)
                 .rounding(Rounding::same(6.0))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(56, 139, 253)))
+                .stroke(Stroke::new(1.0, ACCENT))
                 .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -490,6 +631,7 @@ impl GitPushApp {
                     });
                     ui.add_space(2.0);
                     let mut clicked_patch = None;
+                    let warn_col = mod_fg(ui);
                     for (idx, p) in self.loaded_patches.iter().enumerate() {
                         let is_sel = self.active_tab == CenterTab::Patch && self.selected_patch_idx == Some(idx);
                         let label = format!(
@@ -498,7 +640,7 @@ impl GitPushApp {
                         );
                         let mut text = RichText::new(label).small();
                         if p.secret_warning.is_some() {
-                            text = text.color(COLOR_MOD);
+                            text = text.color(warn_col);
                         }
                         if ui.add(Button::new(text).selected(is_sel).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
                             clicked_patch = Some(idx);
@@ -676,8 +818,11 @@ impl GitPushApp {
         let mut clicked = None;
         let row = ui.spacing().interact_size.y;
         ScrollArea::both().auto_shrink([false; 2]).show_rows(ui, row, visible.len(), |ui, range| {
+            let warn_col = mod_fg(ui);
+            let muted_col = muted_fg(ui);
             for &i in &visible[range] {
                 let selected = self.selected_file_idx == Some(i);
+                let badge_col = status_color(ui, self.files[i].status);
                 let f = &mut self.files[i];
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut f.selected, "");
@@ -685,13 +830,13 @@ impl GitPushApp {
                         RichText::new(f.status.badge())
                             .monospace()
                             .strong()
-                            .color(status_color(f.status)),
+                            .color(badge_col),
                     );
                     let mut name = RichText::new(&f.rel_path);
                     if f.secret_warning.is_some() || f.large_file_warning {
-                        name = name.color(COLOR_MOD);
+                        name = name.color(warn_col);
                     } else if f.status == FileStatus::Ignored {
-                        name = name.color(COLOR_MUTED);
+                        name = name.color(muted_col);
                     }
                     let hint = f
                         .secret_warning
@@ -722,9 +867,11 @@ impl GitPushApp {
 
     fn push_form(&mut self, ui: &mut egui::Ui) {
         let patch_mode = self.is_patch_mode();
-        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.heading(if patch_mode { "Push Patch" } else { "Push Files" });
+            ui.heading(
+                RichText::new(if patch_mode { "Push Patch" } else { "Push Files" })
+                    .color(brand_fg(ui)),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Save profile").clicked() {
                     self.save_profile();
@@ -777,7 +924,7 @@ impl GitPushApp {
             }
         });
 
-        ui.label(RichText::new("Mode").small().color(COLOR_MUTED));
+        ui.label(RichText::new("Mode").small().color(muted_fg(ui)));
         egui::ComboBox::from_id_salt("mode")
             .width(ui.available_width() - 8.0)
             .selected_text(self.push_mode.label())
@@ -796,13 +943,17 @@ impl GitPushApp {
         // Patch-specific options panel.
         if patch_mode {
             ui.add_space(4.0);
+            let fill = card_bg(ui);
+            let stroke_col = card_stroke(ui);
+            let muted = muted_fg(ui);
             egui::Frame::none()
-                .fill(BG_CARD)
+                .fill(fill)
+                .stroke(Stroke::new(1.0, stroke_col))
                 .rounding(Rounding::same(6.0))
                 .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new("Patch Options").strong().small());
-                    ui.label(RichText::new("Target").small().color(COLOR_MUTED));
+                    ui.label(RichText::new("Target").small().color(muted));
                     egui::ComboBox::from_id_salt("patch_target")
                         .width(ui.available_width() - 4.0)
                         .selected_text(self.patch_target.label())
@@ -825,7 +976,7 @@ impl GitPushApp {
                             }
                         });
 
-                    ui.label(RichText::new("Apply method").small().color(COLOR_MUTED));
+                    ui.label(RichText::new("Apply method").small().color(muted));
                     egui::ComboBox::from_id_salt("patch_method")
                         .width(ui.available_width() - 4.0)
                         .selected_text(self.patch_apply_method.label())
@@ -843,7 +994,7 @@ impl GitPushApp {
                         });
 
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Strip:").small().color(COLOR_MUTED));
+                        ui.label(RichText::new("Strip:").small().color(muted));
                         for p in [0u8, 1, 2, 3] {
                             ui.selectable_value(&mut self.patch_strip_level, p, format!("-p{p}"));
                         }
@@ -859,7 +1010,7 @@ impl GitPushApp {
         ui.add_space(4.0);
         // Commit message + conventional commit chips.
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Commit message").small().color(COLOR_MUTED));
+            ui.label(RichText::new("Commit message").small().color(muted_fg(ui)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.small_button("Suggest").clicked() {
                     self.suggest_commit_message();
@@ -879,7 +1030,7 @@ impl GitPushApp {
             }
         });
 
-        ui.label(RichText::new("Description (optional)").small().color(COLOR_MUTED));
+        ui.label(RichText::new("Description (optional)").small().color(muted_fg(ui)));
         ui.add(
             TextEdit::multiline(&mut self.commit_description)
                 .desired_rows(3)
@@ -893,6 +1044,13 @@ impl GitPushApp {
 
         ui.separator();
 
+        let btn_height = 28.0;
+        let disabled_fill = if ui.visuals().dark_mode {
+            Color32::from_rgb(55, 62, 71)
+        } else {
+            Color32::from_rgb(160, 168, 178)
+        };
+
         if patch_mode {
             let total_adds: usize = self.loaded_patches.iter().map(|p| p.total_additions).sum();
             let total_dels: usize = self.loaded_patches.iter().map(|p| p.total_deletions).sum();
@@ -901,16 +1059,18 @@ impl GitPushApp {
 
             ui.horizontal(|ui| {
                 ui.label(format!("{} patch(es), {total_files} file(s)", self.loaded_patches.len()));
-                ui.label(RichText::new(format!("+{total_adds}")).color(COLOR_ADD).small());
-                ui.label(RichText::new(format!("-{total_dels}")).color(COLOR_DEL).small());
+                ui.label(RichText::new(format!("+{total_adds}")).color(add_fg(ui)).small());
+                ui.label(RichText::new(format!("-{total_dels}")).color(del_fg(ui)).small());
             });
             if has_secret {
+                let w_bg = warn_bg(ui);
+                let w_fg = mod_fg(ui);
                 egui::Frame::none()
-                    .fill(BG_WARN)
+                    .fill(w_bg)
                     .rounding(Rounding::same(5.0))
                     .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
-                        ui.label(RichText::new("Warning: possible secret detected in patch lines").color(COLOR_MOD).small());
+                        ui.label(RichText::new("Warning: possible secret detected in patch lines").color(w_fg).small());
                     });
             }
 
@@ -920,14 +1080,18 @@ impl GitPushApp {
             let has_msg = !self.commit_message.trim().is_empty();
             let ready = !self.busy && has_repo && has_token && (!needs_msg || has_msg);
 
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let push_btn = Button::new(RichText::new("Push patch").strong().color(Color32::WHITE))
-                    .fill(if ready { ACCENT_GREEN } else { Color32::from_rgb(55, 62, 71) });
+                    .fill(if ready { ACCENT_GREEN } else { disabled_fill })
+                    .min_size(egui::vec2(104.0, btn_height));
                 if ui.add_enabled(ready, push_btn).on_hover_text("Apply & push (Ctrl+Enter)").clicked() {
                     self.trigger_patch_push(false, false);
                 }
+                let check_btn = Button::new("Check")
+                    .min_size(egui::vec2(76.0, btn_height));
                 if ui
-                    .add_enabled(ready, Button::new("Check"))
+                    .add_enabled(ready, check_btn)
                     .on_hover_text("Dry run with git apply --check (Ctrl+Shift+D)")
                     .clicked()
                 {
@@ -981,14 +1145,16 @@ impl GitPushApp {
                 format_size(selected_sizes.iter().sum())
             ));
             if warn_selected > 0 {
+                let w_bg = warn_bg(ui);
+                let w_fg = mod_fg(ui);
                 egui::Frame::none()
-                    .fill(BG_WARN)
+                    .fill(w_bg)
                     .rounding(Rounding::same(5.0))
                     .inner_margin(egui::Margin::same(6.0))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(format!("{warn_selected} selected file(s) have warnings"))
-                                .color(COLOR_MOD)
+                                .color(w_fg)
                                 .small(),
                         );
                     });
@@ -1000,14 +1166,18 @@ impl GitPushApp {
             let has_token = self.active_token.is_some();
             let ready = !self.busy && has_files && has_msg && has_repo && has_token;
 
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let push_btn = Button::new(RichText::new("Push").strong().color(Color32::WHITE))
-                    .fill(if ready { ACCENT_GREEN } else { Color32::from_rgb(55, 62, 71) });
+                    .fill(if ready { ACCENT_GREEN } else { disabled_fill })
+                    .min_size(egui::vec2(96.0, btn_height));
                 if ui.add_enabled(ready, push_btn).on_hover_text("Commit & push (Ctrl+Enter)").clicked() {
                     self.trigger_push(false);
                 }
+                let dry_btn = Button::new("Dry run")
+                    .min_size(egui::vec2(80.0, btn_height));
                 if ui
-                    .add_enabled(ready, Button::new("Dry run"))
+                    .add_enabled(ready, dry_btn)
                     .on_hover_text("Verify access & branch without modifying (Ctrl+Shift+D)")
                     .clicked()
                 {
@@ -1034,7 +1204,7 @@ impl GitPushApp {
         }
 
         ui.separator();
-        ui.label(RichText::new("Local Sync").small().color(COLOR_MUTED));
+        ui.label(RichText::new("Local Sync").small().color(muted_fg(ui)));
         ui.add_enabled_ui(!self.busy && self.project_dir.is_some(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 for (label, op) in [
@@ -1050,12 +1220,18 @@ impl GitPushApp {
             });
         });
 
-        ui.add_space(6.0);
-        ui.weak(RichText::new("Shortcuts: Ctrl+Enter Push · Ctrl+O Folder · Ctrl+Shift+P Patch · Ctrl+R Rescan · Ctrl+L Log").small());
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Ctrl+Enter Push · Ctrl+O Folder\nCtrl+Shift+P Patch · Ctrl+R Rescan · Ctrl+L Log")
+                .small()
+                .color(muted_fg(ui)),
+        );
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             let patch_tab_label = if self.loaded_patches.is_empty() {
                 "Patch".to_string()
             } else {
@@ -1085,7 +1261,9 @@ impl GitPushApp {
                 self.refresh_local_branches();
             }
         });
+        ui.add_space(2.0);
         ui.separator();
+        ui.add_space(2.0);
         let has_repo = self.selected_repo().map(|r| r.full_name.clone());
 
         match self.active_tab {
@@ -1172,17 +1350,17 @@ impl GitPushApp {
                         }
                         CenterTab::History => {}
                         CenterTab::Release => {
-                            ui.heading("Pull Request");
+                            ui.heading(RichText::new("Pull Request").color(brand_fg(ui)));
                             ui.label(format!("Head branch: {}", self.target_branch));
                             field(ui, "Base branch", &mut self.pr_base, "main");
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("Title").small().color(COLOR_MUTED));
+                                ui.label(RichText::new("Title").small().color(muted_fg(ui)));
                                 if !self.commit_message.trim().is_empty() && ui.small_button("Use commit msg").clicked() {
                                     self.pr_title = self.commit_message.trim().to_string();
                                 }
                             });
                             ui.add(TextEdit::singleline(&mut self.pr_title).desired_width(f32::INFINITY));
-                            ui.label(RichText::new("Body").small().color(COLOR_MUTED));
+                            ui.label(RichText::new("Body").small().color(muted_fg(ui)));
                             ui.add(TextEdit::multiline(&mut self.pr_body).desired_rows(4).desired_width(f32::INFINITY));
                             let ok = !self.busy && has_repo.is_some() && !self.pr_title.trim().is_empty();
                             if ui.add_enabled(ok, Button::new("Create pull request")).clicked() {
@@ -1200,10 +1378,10 @@ impl GitPushApp {
                                 self.console_open = true;
                             }
                             ui.separator();
-                            ui.heading("Release");
+                            ui.heading(RichText::new("Release").color(brand_fg(ui)));
                             field(ui, "Tag (e.g. v0.1.0)", &mut self.rel_tag, "v0.1.0");
                             field(ui, "Name", &mut self.rel_name, "Release v0.1.0");
-                            ui.label(RichText::new("Notes").small().color(COLOR_MUTED));
+                            ui.label(RichText::new("Notes").small().color(muted_fg(ui)));
                             ui.add(TextEdit::multiline(&mut self.rel_notes).desired_rows(4).desired_width(f32::INFINITY));
                             let ok = !self.busy && has_repo.is_some() && !self.rel_tag.trim().is_empty();
                             if ui.add_enabled(ok, Button::new("Publish release")).clicked() {
@@ -1221,7 +1399,7 @@ impl GitPushApp {
                             }
                         }
                         CenterTab::NewRepo => {
-                            ui.heading("Create GitHub Repository");
+                            ui.heading(RichText::new("Create GitHub Repository").color(brand_fg(ui)));
                             field(ui, "Name", &mut self.new_repo_name, "my-new-repo");
                             field(ui, "Description", &mut self.new_repo_desc, "Optional description");
                             ui.checkbox(&mut self.new_repo_private, "Private repository");
@@ -1249,7 +1427,7 @@ impl GitPushApp {
         if self.loaded_patches.is_empty() {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
-                ui.heading("Patch File Pusher");
+                ui.heading(RichText::new("Patch File Pusher").color(brand_fg(ui)));
                 ui.add_space(4.0);
                 ui.weak("Load one or more .patch or .diff files (including git format-patch mbox files).");
                 ui.weak("Apply them directly to a GitHub repository (via temp shallow clone) or your local repo.");
@@ -1298,9 +1476,9 @@ impl GitPushApp {
             } else {
                 "unified diff".to_string()
             };
-            ui.label(RichText::new(kind).small().color(COLOR_HUNK));
-            ui.label(RichText::new(format!("+{}", self.loaded_patches[idx].total_additions)).color(COLOR_ADD));
-            ui.label(RichText::new(format!("-{}", self.loaded_patches[idx].total_deletions)).color(COLOR_DEL));
+            ui.label(RichText::new(kind).small().color(hunk_fg(ui)));
+            ui.label(RichText::new(format!("+{}", self.loaded_patches[idx].total_additions)).color(add_fg(ui)));
+            ui.label(RichText::new(format!("-{}", self.loaded_patches[idx].total_deletions)).color(del_fg(ui)));
             ui.weak(format_size(self.loaded_patches[idx].size_bytes));
 
             if ui.small_button("Use subject as msg").clicked() {
@@ -1346,16 +1524,18 @@ impl GitPushApp {
         // Conflict diagnostics banner (populated automatically if git apply / am fails)
         if !self.patch_conflicts.is_empty() {
             ui.add_space(4.0);
+            let conflict_bg = del_bg(ui);
+            let conflict_fg = del_fg(ui);
             egui::Frame::none()
-                .fill(BG_DEL)
+                .fill(conflict_bg)
                 .rounding(Rounding::same(6.0))
-                .stroke(Stroke::new(1.0, COLOR_DEL))
+                .stroke(Stroke::new(1.0, conflict_fg))
                 .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new(format!("{} conflict(s) detected on last apply:", self.patch_conflicts.len()))
                             .strong()
-                            .color(COLOR_DEL),
+                            .color(conflict_fg),
                     );
                     for c in &self.patch_conflicts {
                         let loc = match c.line {
@@ -1370,8 +1550,13 @@ impl GitPushApp {
         // Metadata card.
         if patch.subject.is_some() || patch.author.is_some() || patch.secret_warning.is_some() {
             ui.add_space(4.0);
+            let fill = card_bg(ui);
+            let stroke_col = card_stroke(ui);
+            let muted = muted_fg(ui);
+            let warn_col = mod_fg(ui);
             egui::Frame::none()
-                .fill(BG_CARD)
+                .fill(fill)
+                .stroke(Stroke::new(1.0, stroke_col))
                 .rounding(Rounding::same(6.0))
                 .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
@@ -1379,10 +1564,10 @@ impl GitPushApp {
                         ui.label(RichText::new(format!("Subject: {subj}")).strong());
                     }
                     if let Some(ref auth) = patch.author {
-                        ui.label(RichText::new(format!("Author: {auth}")).small().color(COLOR_MUTED));
+                        ui.label(RichText::new(format!("Author: {auth}")).small().color(muted));
                     }
                     if let Some(ref warn) = patch.secret_warning {
-                        ui.label(RichText::new(format!("Security warning: {warn}")).color(COLOR_MOD).small());
+                        ui.label(RichText::new(format!("Security warning: {warn}")).color(warn_col).small());
                     }
                 });
         }
@@ -1390,20 +1575,23 @@ impl GitPushApp {
         // Touched files summary.
         if !patch.files.is_empty() {
             ui.add_space(4.0);
+            let fg_add = add_fg(ui);
+            let fg_del = del_fg(ui);
             egui::CollapsingHeader::new(format!("Affected files ({})", patch.files.len()))
                 .default_open(patch.files.len() <= 8)
                 .show(ui, |ui| {
                     for f in &patch.files {
+                        let badge_col = patch_change_color(ui, f.change_type);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(f.change_type.badge())
                                     .monospace()
                                     .strong()
-                                    .color(patch_change_color(f.change_type)),
+                                    .color(badge_col),
                             );
                             ui.monospace(&f.path);
-                            ui.label(RichText::new(format!("+{}", f.additions)).color(COLOR_ADD).small());
-                            ui.label(RichText::new(format!("-{}", f.deletions)).color(COLOR_DEL).small());
+                            ui.label(RichText::new(format!("+{}", f.additions)).color(fg_add).small());
+                            ui.label(RichText::new(format!("-{}", f.deletions)).color(fg_del).small());
                         });
                     }
                 });
@@ -1438,7 +1626,7 @@ impl GitPushApp {
         }
 
         let total_w = ui.available_width();
-        let list_w = (total_w * 0.40).clamp(210.0, 360.0);
+        let list_w = (total_w * 0.36).clamp(190.0, 330.0);
         let mut clicked_commit: Option<usize> = None;
         let mut export_target: Option<(String, String)> = None;
         let mut load_patch_target: Option<(String, String)> = None;
@@ -1450,27 +1638,28 @@ impl GitPushApp {
                 egui::vec2(list_w, ui.available_height()),
                 egui::Layout::top_down(egui::Align::LEFT),
                 |ui| {
+                    let sel_bg = selected_card_bg(ui);
+                    let base_bg = card_bg(ui);
+                    let base_stroke = card_stroke(ui);
+                    let fg_hunk = hunk_fg(ui);
+                    let fg_muted = muted_fg(ui);
                     ScrollArea::vertical()
                         .id_salt("commits_list_scroll")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for (i, c) in self.commits.iter().enumerate() {
                                 let is_sel = self.selected_commit_idx == Some(i);
-                                let fill = if is_sel {
-                                    Color32::from_rgb(38, 62, 92)
-                                } else {
-                                    BG_CARD
-                                };
+                                let fill = if is_sel { sel_bg } else { base_bg };
                                 let stroke = if is_sel {
                                     Stroke::new(1.0, ACCENT)
                                 } else {
-                                    Stroke::new(1.0, Color32::from_rgb(44, 51, 60))
+                                    Stroke::new(1.0, base_stroke)
                                 };
-                                let resp = egui::Frame::none()
+                                let frame_resp = egui::Frame::none()
                                     .fill(fill)
                                     .rounding(Rounding::same(5.0))
                                     .stroke(stroke)
-                                    .inner_margin(egui::Margin::same(7.0))
+                                    .inner_margin(egui::Margin::same(8.0))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.horizontal(|ui| {
@@ -1478,12 +1667,12 @@ impl GitPushApp {
                                                 RichText::new(&c.short_sha)
                                                     .monospace()
                                                     .small()
-                                                    .color(COLOR_HUNK),
+                                                    .color(fg_hunk),
                                             );
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    ui.label(RichText::new(&c.date).small().color(COLOR_MUTED));
+                                                    ui.label(RichText::new(&c.date).small().color(fg_muted));
                                                 },
                                             );
                                         });
@@ -1491,14 +1680,20 @@ impl GitPushApp {
                                             egui::Label::new(RichText::new(&c.subject).strong().small())
                                                 .truncate(),
                                         );
-                                        ui.label(RichText::new(&c.author).small().color(COLOR_MUTED));
-                                    })
-                                    .response
-                                    .interact(egui::Sense::click());
+                                        ui.label(RichText::new(&c.author).small().color(fg_muted));
+                                    });
+                                let resp = frame_resp.response.interact(egui::Sense::click());
+                                if resp.hovered() && !is_sel {
+                                    ui.painter().rect_stroke(
+                                        frame_resp.response.rect,
+                                        Rounding::same(5.0),
+                                        Stroke::new(1.0, ACCENT),
+                                    );
+                                }
                                 if resp.clicked() {
                                     clicked_commit = Some(i);
                                 }
-                                ui.add_space(4.0);
+                                ui.add_space(5.0);
                             }
                         });
                 },
@@ -1519,8 +1714,13 @@ impl GitPushApp {
                         return;
                     };
 
+                    let fg_hunk = hunk_fg(ui);
+                    let fg_muted = muted_fg(ui);
+                    let detail_fill = card_bg(ui);
+                    let detail_stroke = card_stroke(ui);
+
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&commit.short_sha).monospace().strong().color(COLOR_HUNK));
+                        ui.label(RichText::new(&commit.short_sha).monospace().strong().color(fg_hunk));
                         if ui
                             .add(
                                 Button::new(RichText::new("Export as .patch").strong().color(Color32::WHITE))
@@ -1543,9 +1743,10 @@ impl GitPushApp {
                         }
                     });
 
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     egui::Frame::none()
-                        .fill(BG_CARD)
+                        .fill(detail_fill)
+                        .stroke(Stroke::new(1.0, detail_stroke))
                         .rounding(Rounding::same(6.0))
                         .inner_margin(egui::Margin::same(8.0))
                         .show(ui, |ui| {
@@ -1554,7 +1755,7 @@ impl GitPushApp {
                             ui.label(
                                 RichText::new(format!("{} <{}>  ·  {}", commit.author, commit.email, commit.date))
                                     .small()
-                                    .color(COLOR_MUTED),
+                                    .color(fg_muted),
                             );
                             if let Some(ref detail) = self.commit_detail {
                                 let extra_body = detail
@@ -1583,16 +1784,19 @@ impl GitPushApp {
 
                     if let Some(ref detail) = self.commit_detail {
                         if !detail.files.is_empty() {
+                            let fg_add = add_fg(ui);
+                            let fg_del = del_fg(ui);
+                            let fg_mod = mod_fg(ui);
                             ui.add_space(4.0);
                             egui::CollapsingHeader::new(format!("Changed files ({})", detail.files.len()))
                                 .default_open(detail.files.len() <= 8)
                                 .show(ui, |ui| {
                                     for (badge, path) in &detail.files {
                                         let color = match badge.chars().next() {
-                                            Some('A') => COLOR_ADD,
-                                            Some('D') => COLOR_DEL,
+                                            Some('A') => fg_add,
+                                            Some('D') => fg_del,
                                             Some('R') => COLOR_NEW,
-                                            _ => COLOR_MOD,
+                                            _ => fg_mod,
                                         };
                                         ui.horizontal(|ui| {
                                             ui.label(RichText::new(badge).monospace().strong().color(color));
@@ -1645,22 +1849,25 @@ impl GitPushApp {
                     ui.label(RichText::new("Connected Accounts").strong().small());
                     let mut switch_id: Option<String> = None;
                     let mut remove_id: Option<String> = None;
+                    let fill = card_bg(ui);
+                    let inactive_stroke = card_stroke(ui);
+                    let fg_add = add_fg(ui);
                     for acc in &self.cfg.accounts {
                         let is_active = self.active_account_id.as_deref() == Some(acc.id.as_str());
                         egui::Frame::none()
-                            .fill(BG_CARD)
+                            .fill(fill)
                             .rounding(Rounding::same(5.0))
                             .stroke(if is_active {
                                 Stroke::new(1.0, ACCENT)
                             } else {
-                                Stroke::NONE
+                                Stroke::new(1.0, inactive_stroke)
                             })
                             .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(format!("@{}", acc.username)).strong());
                                     if is_active {
-                                        ui.label(RichText::new("Active").small().color(COLOR_ADD));
+                                        ui.label(RichText::new("Active").small().color(fg_add));
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui.small_button("Remove").clicked() {
@@ -1672,6 +1879,7 @@ impl GitPushApp {
                                     });
                                 });
                             });
+                        ui.add_space(3.0);
                     }
                     if let Some(id) = switch_id {
                         self.switch_account(&id);
@@ -1683,7 +1891,7 @@ impl GitPushApp {
                     ui.separator();
                 }
 
-                ui.label(RichText::new("Add / Update GitHub Account (OS Keychain)").small().color(COLOR_MUTED));
+                ui.label(RichText::new("Add / Update GitHub Account (OS Keychain)").small().color(muted_fg(ui)));
                 ui.add(
                     TextEdit::singleline(&mut self.token_input)
                         .password(true)

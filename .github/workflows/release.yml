@@ -29,7 +29,7 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Checkout repository with tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -97,10 +97,12 @@ jobs:
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Linux system libraries
         if: matrix.os == 'ubuntu-latest'
@@ -134,6 +136,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build release binary
+        shell: bash
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package Windows executable
@@ -152,7 +155,7 @@ jobs:
           tar -czf "${{ matrix.archive_name }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin_name }}"
 
       - name: Upload built package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: ${{ matrix.archive_name }}
@@ -166,7 +169,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download all release packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: release-assets
           merge-multiple: true
@@ -182,7 +185,7 @@ jobs:
           ls -lh release-assets
 
       - name: Create & publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.version }}
           name: "GitPush Studio ${{ needs.prepare.outputs.version }}"

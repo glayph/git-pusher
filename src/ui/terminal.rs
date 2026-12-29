@@ -5,13 +5,51 @@ use eframe::egui::{
     TextEdit, TextWrapMode,
 };
 
-const ACCENT: Color32 = Color32::from_rgb(56, 139, 253);
-const ACCENT_GREEN: Color32 = Color32::from_rgb(46, 160, 67);
-const COLOR_MUTED: Color32 = Color32::from_rgb(139, 148, 158);
-const BG_INPUT: Color32 = Color32::from_rgb(13, 17, 23);
-const BG_PANEL: Color32 = Color32::from_rgb(26, 31, 39);
-const BG_CHIP: Color32 = Color32::from_rgb(38, 45, 55);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(48, 54, 61);
+#[derive(Clone, Copy)]
+struct TerminalTheme {
+    accent: Color32,
+    accent_green: Color32,
+    text_primary: Color32,
+    muted: Color32,
+    bg_input: Color32,
+    bg_panel: Color32,
+    bg_chip: Color32,
+    bg_row_highlight: Color32,
+    bg_row_hover: Color32,
+    border_subtle: Color32,
+}
+
+impl TerminalTheme {
+    fn from_dark(dark: bool) -> Self {
+        if dark {
+            Self {
+                accent: Color32::from_rgb(56, 139, 253),
+                accent_green: Color32::from_rgb(63, 185, 80),
+                text_primary: Color32::from_rgb(230, 237, 243),
+                muted: Color32::from_rgb(139, 148, 158),
+                bg_input: Color32::from_rgb(13, 17, 23),
+                bg_panel: Color32::from_rgb(26, 31, 39),
+                bg_chip: Color32::from_rgb(38, 45, 55),
+                bg_row_highlight: Color32::from_rgba_unmultiplied(56, 139, 253, 46),
+                bg_row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                border_subtle: Color32::from_rgb(48, 54, 61),
+            }
+        } else {
+            Self {
+                accent: Color32::from_rgb(9, 105, 218),
+                accent_green: Color32::from_rgb(26, 127, 55),
+                text_primary: Color32::from_rgb(31, 35, 40),
+                muted: Color32::from_rgb(87, 96, 106),
+                bg_input: Color32::from_rgb(246, 248, 250),
+                bg_panel: Color32::from_rgb(255, 255, 255),
+                bg_chip: Color32::from_rgb(234, 238, 242),
+                bg_row_highlight: Color32::from_rgba_unmultiplied(9, 105, 218, 24),
+                bg_row_hover: Color32::from_rgba_unmultiplied(31, 35, 40, 12),
+                border_subtle: Color32::from_rgb(208, 215, 222),
+            }
+        }
+    }
+}
 
 const QUICK_COMMANDS: &[&str] = &[
     "status",
@@ -195,42 +233,51 @@ pub fn render_terminal_bar(
     busy: bool,
     has_local: bool,
 ) -> Option<String> {
+    let dark = ui.visuals().dark_mode;
+    let theme = TerminalTheme::from_dark(dark);
     let mut submitted: Option<String> = None;
     let enabled = !busy && has_local;
 
     Frame::none()
-        .fill(BG_PANEL)
-        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+        .fill(theme.bg_panel)
+        .stroke(Stroke::new(1.0, theme.border_subtle))
         .rounding(Rounding::same(6.0))
-        .inner_margin(Margin::symmetric(8.0, 6.0))
+        .inner_margin(Margin::same(8.0))
         .show(ui, |ui| {
             // Quick-command chips row
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
                 ui.add(
-                    egui::Label::new(RichText::new("Quick:").small().color(COLOR_MUTED))
+                    egui::Label::new(RichText::new("Quick:").small().color(theme.muted))
                         .wrap_mode(TextWrapMode::Extend),
                 );
                 for &cmd in QUICK_COMMANDS {
-                    let chip = Button::new(RichText::new(cmd).monospace().small())
-                        .fill(BG_CHIP)
-                        .stroke(Stroke::new(1.0, BORDER_SUBTLE))
-                        .rounding(Rounding::same(10.0));
+                    let chip = Button::new(
+                        RichText::new(cmd)
+                            .monospace()
+                            .small()
+                            .color(theme.text_primary),
+                    )
+                    .fill(theme.bg_chip)
+                    .stroke(Stroke::new(1.0, theme.border_subtle))
+                    .rounding(Rounding::same(10.0));
                     if ui.add_enabled(enabled, chip).clicked() {
                         submitted = Some(cmd.to_string());
                     }
                 }
             });
 
-            ui.add_space(4.0);
+            ui.add_space(6.0);
 
-            // `$ git <input> [Copy] [Run]` row
-            ui.horizontal(|ui| {
+            // `$ git <input> [Copy] [Run]` row — wraps cleanly inside narrow drawers
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 ui.add(
                     egui::Label::new(
                         RichText::new("$ git")
                             .monospace()
                             .strong()
-                            .color(ACCENT_GREEN),
+                            .color(theme.accent_green),
                     )
                     .wrap_mode(TextWrapMode::Extend),
                 );
@@ -244,8 +291,8 @@ pub fn render_terminal_bar(
                     "status, log -n 5 --oneline, diff --stat ..."
                 };
 
-                let reserve_right = 112.0;
-                let input_width = (ui.available_width() - reserve_right).max(120.0);
+                let reserve_right = 128.0;
+                let input_width = (ui.available_width() - reserve_right).clamp(120.0, 640.0);
 
                 let response = ui.add_enabled(
                     enabled,
@@ -299,7 +346,8 @@ pub fn render_terminal_bar(
                 let has_text = !state.command_input.trim().is_empty();
 
                 let copy_btn = Button::new(RichText::new("Copy").small())
-                    .rounding(Rounding::same(5.0));
+                    .rounding(Rounding::same(5.0))
+                    .min_size(egui::vec2(50.0, 24.0));
                 if ui
                     .add_enabled(has_text, copy_btn)
                     .on_hover_text("Copy full git command")
@@ -309,14 +357,29 @@ pub fn render_terminal_bar(
                     ui.ctx().copy_text(full);
                 }
 
-                let run_btn = Button::new(RichText::new("Run").strong().color(Color32::WHITE))
-                    .fill(if enabled && has_text {
-                        ACCENT
+                let run_active = enabled && has_text;
+                let run_text_color = if run_active {
+                    Color32::WHITE
+                } else {
+                    theme.muted
+                };
+                let run_btn = Button::new(RichText::new("Run").strong().color(run_text_color))
+                    .fill(if run_active {
+                        theme.accent
                     } else {
-                        BG_CHIP
+                        theme.bg_chip
                     })
-                    .rounding(Rounding::same(5.0));
-                if ui.add_enabled(enabled && has_text, run_btn).clicked() {
+                    .stroke(Stroke::new(
+                        1.0,
+                        if run_active {
+                            theme.accent
+                        } else {
+                            theme.border_subtle
+                        },
+                    ))
+                    .rounding(Rounding::same(5.0))
+                    .min_size(egui::vec2(52.0, 24.0));
+                if ui.add_enabled(run_active, run_btn).clicked() {
                     let trimmed = state.command_input.trim().to_string();
                     submitted = Some(trimmed);
                     state.command_input.clear();
@@ -345,6 +408,10 @@ pub fn render_command_palette(
         return None;
     }
 
+    let dark = ctx.style().visuals.dark_mode;
+    let theme = TerminalTheme::from_dark(dark);
+    let modal_width = (ctx.screen_rect().width() - 32.0).clamp(280.0, 540.0);
+
     let mut chosen: Option<PaletteAction> = None;
     let enter_pressed = ctx.input(|i| i.key_pressed(Key::Enter));
 
@@ -353,22 +420,25 @@ pub fn render_command_palette(
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 96.0))
-        .fixed_size(egui::vec2(520.0, 0.0))
+        .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 88.0))
+        .fixed_size(egui::vec2(modal_width, 0.0))
         .frame(
             Frame::none()
-                .fill(BG_PANEL)
-                .stroke(Stroke::new(1.0, BORDER_SUBTLE))
+                .fill(theme.bg_panel)
+                .stroke(Stroke::new(1.0, theme.border_subtle))
                 .rounding(Rounding::same(10.0))
-                .inner_margin(Margin::same(12.0)),
+                .inner_margin(Margin::same(14.0)),
         )
         .show(ctx, |ui| {
+            let dark = ui.visuals().dark_mode;
+            let theme = TerminalTheme::from_dark(dark);
+
             // Search input header
             Frame::none()
-                .fill(BG_INPUT)
-                .stroke(Stroke::new(1.0, ACCENT))
-                .rounding(Rounding::same(6.0))
-                .inner_margin(Margin::symmetric(8.0, 6.0))
+                .fill(theme.bg_input)
+                .stroke(Stroke::new(1.0, theme.accent))
+                .rounding(Rounding::same(7.0))
+                .inner_margin(Margin::symmetric(10.0, 8.0))
                 .show(ui, |ui| {
                     let search_resp = ui.add(
                         TextEdit::singleline(&mut state.palette_query)
@@ -382,7 +452,7 @@ pub fn render_command_palette(
                     }
                 });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
             // Filter and rank commands
             let mut matches: Vec<(usize, &PaletteCommand)> = PALETTE_COMMANDS
@@ -396,13 +466,15 @@ pub fn render_command_palette(
             matches.sort_by_key(|(score, cmd)| (*score, cmd.label));
 
             if matches.is_empty() {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("No matching commands.")
-                        .italics()
-                        .color(COLOR_MUTED),
-                );
-                ui.add_space(8.0);
+                ui.add_space(10.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("No matching commands.")
+                            .italics()
+                            .color(theme.muted),
+                    );
+                });
+                ui.add_space(10.0);
                 return;
             }
 
@@ -414,45 +486,85 @@ pub fn render_command_palette(
                 .max_height(320.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
                     for (idx, (_, cmd)) in matches.iter().enumerate() {
                         let is_top = idx == 0;
+                        let row_id = ui.id().with(("palette_row", idx));
+                        let was_hovered = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<bool>(row_id).unwrap_or(false));
                         let row_fill = if is_top {
-                            Color32::from_rgba_unmultiplied(56, 139, 253, 45)
+                            theme.bg_row_highlight
+                        } else if was_hovered {
+                            theme.bg_row_hover
                         } else {
                             Color32::TRANSPARENT
+                        };
+                        let row_stroke = if is_top {
+                            Stroke::new(
+                                1.0,
+                                Color32::from_rgba_unmultiplied(
+                                    theme.accent.r(),
+                                    theme.accent.g(),
+                                    theme.accent.b(),
+                                    90,
+                                ),
+                            )
+                        } else {
+                            Stroke::NONE
                         };
 
                         let resp = Frame::none()
                             .fill(row_fill)
+                            .stroke(row_stroke)
                             .rounding(Rounding::same(6.0))
-                            .inner_margin(Margin::symmetric(8.0, 6.0))
+                            .inner_margin(Margin::symmetric(10.0, 7.0))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(cmd.label).strong().color(Color32::WHITE),
+                                            RichText::new(cmd.label)
+                                                .strong()
+                                                .color(theme.text_primary),
                                         )
                                         .wrap_mode(TextWrapMode::Extend),
                                     );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(cmd.category).small().color(COLOR_MUTED),
-                                        )
-                                        .wrap_mode(TextWrapMode::Extend),
-                                    );
+                                    Frame::none()
+                                        .fill(theme.bg_chip)
+                                        .rounding(Rounding::same(4.0))
+                                        .inner_margin(Margin::symmetric(6.0, 1.5))
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(cmd.category)
+                                                        .small()
+                                                        .color(theme.muted),
+                                                )
+                                                .wrap_mode(TextWrapMode::Extend),
+                                            );
+                                        });
                                     if !cmd.shortcut.is_empty() {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        RichText::new(cmd.shortcut)
-                                                            .monospace()
-                                                            .small()
-                                                            .color(COLOR_MUTED),
-                                                    )
-                                                    .wrap_mode(TextWrapMode::Extend),
-                                                );
+                                                Frame::none()
+                                                    .fill(theme.bg_input)
+                                                    .stroke(Stroke::new(1.0, theme.border_subtle))
+                                                    .rounding(Rounding::same(4.0))
+                                                    .inner_margin(Margin::symmetric(6.0, 1.5))
+                                                    .show(ui, |ui| {
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(cmd.shortcut)
+                                                                    .monospace()
+                                                                    .small()
+                                                                    .color(theme.muted),
+                                                            )
+                                                            .wrap_mode(TextWrapMode::Extend),
+                                                        );
+                                                    });
                                             },
                                         );
                                     }
@@ -461,6 +573,7 @@ pub fn render_command_palette(
                             .response
                             .interact(egui::Sense::click());
 
+                        ui.ctx().data_mut(|d| d.insert_temp(row_id, resp.hovered()));
                         if resp.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
