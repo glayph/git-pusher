@@ -85,12 +85,12 @@ jobs:
             bin_name: gitpush-studio
             archive_name: gitpush-studio-linux-x64.tar.gz
           - label: macOS Apple Silicon (ARM64)
-            os: macos-latest
+            os: macos-15
             target: aarch64-apple-darwin
             bin_name: gitpush-studio
             archive_name: gitpush-studio-macos-arm64.tar.gz
           - label: macOS Intel (x64)
-            os: macos-latest
+            os: macos-26-intel
             target: x86_64-apple-darwin
             bin_name: gitpush-studio
             archive_name: gitpush-studio-macos-x64.tar.gz
