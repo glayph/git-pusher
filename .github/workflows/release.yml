@@ -123,7 +123,7 @@ jobs:
         if: matrix.platform.name == 'linux-x86'
         run: |
           flag=""; [ "$PROFILE" = release ] && flag="--release"
-          docker run --rm --network host --platform linux/386 -v "$PWD":/src -w /src i386/rust:bookworm bash -c "
+          docker run --rm --security-opt seccomp=unconfined --platform linux/386 -v "$PWD":/src -w /src i386/rust:bookworm bash -c "
             set -e
             apt-get update -q
             apt-get install -y -q --no-install-recommends pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libsecret-1-dev libdbus-1-dev libwayland-dev
