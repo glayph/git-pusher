@@ -13,6 +13,16 @@ GitPush Studio is a cross-platform desktop application built with **100% Rust**,
 - **Flexible Push and Repository Controls:** Supports direct pushes, new branches with pull requests, advanced Git operations, tags, releases, and repository creation.
 - **Dry Runs and Live CLI Logs:** Inspect Git command output in real time from the bottom drawer.
 
+## 📁 Repository Layout
+
+| Folder | Contents |
+|---|---|
+| `common/` | Shared Rust source for the desktop app |
+| `win/` | Windows build script |
+| `linux/` | Linux build script and system dependencies |
+| `mac/` | macOS build script |
+| `android/` | Android app (Kotlin) |
+
 ## 🛠️ Getting Started
 
 ### 1. Prerequisites
@@ -42,6 +52,7 @@ sudo apt-get install -y \
 Run the application in development mode:
 
 ```bash
+cd common
 cargo run
 ```
 
@@ -55,11 +66,12 @@ cargo build --release
 
 The repository includes a GitHub Actions workflow at `.github/workflows/release.yml`.
 
-Push a version tag (for example, `v0.1.0`) to trigger the release workflow. GitHub Actions will automatically build binaries for:
+Push to `main` or push a version tag to trigger the release workflow. GitHub Actions builds release and debug packages for:
 
-- **Windows** (`.exe`)
-- **Linux**
-- **macOS** (Apple Silicon)
+- **Windows** (32-bit and 64-bit)
+- **Linux** (32-bit and 64-bit)
+- **macOS** (Intel and Apple Silicon)
+- **Android** (arm32, arm64, universal APK)
 
 ## 🧩 Patch and Diff Workflows
 

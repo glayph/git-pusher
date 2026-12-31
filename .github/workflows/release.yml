@@ -5,7 +5,6 @@ on:
     branches:
       - main
       - master
-      - android # build check only; no release from this branch
     tags:
       - "v*"
   workflow_dispatch:
@@ -50,7 +49,7 @@ jobs:
             git fetch --tags --force
             LATEST_TAG=$(git tag -l "v*" --sort=-v:refname | head -n 1 || true)
             if [[ -z "$LATEST_TAG" ]]; then
-              BASE_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/' || echo "0.1.0")
+              BASE_VER=$(grep -m1 '^version' common/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/' || echo "0.1.0")
               NEXT_TAG="v${BASE_VER}"
             else
               CLEAN="${LATEST_TAG#v}"
@@ -76,12 +75,12 @@ jobs:
       matrix:
         profile: [release, debug]
         platform:
-          - { label: "Windows x64", os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
-          - { label: "Windows x86 (32-bit)", os: windows-latest, target: i686-pc-windows-msvc, name: windows-x86 }
-          - { label: "Linux x64", os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux-x64 }
-          - { label: "Linux x86 (32-bit)", os: ubuntu-latest, target: i686-unknown-linux-gnu, name: linux-x86 }
-          - { label: "macOS ARM64", os: macos-15, target: aarch64-apple-darwin, name: macos-arm64 }
-          - { label: "macOS x64", os: macos-26-intel, target: x86_64-apple-darwin, name: macos-x64 }
+          - { label: "Windows x64", os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64, dir: win }
+          - { label: "Windows x86 (32-bit)", os: windows-latest, target: i686-pc-windows-msvc, name: windows-x86, dir: win }
+          - { label: "Linux x64", os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux-x64, dir: linux }
+          - { label: "Linux x86 (32-bit)", os: ubuntu-latest, target: i686-unknown-linux-gnu, name: linux-x86, dir: linux }
+          - { label: "macOS ARM64", os: macos-15, target: aarch64-apple-darwin, name: macos-arm64, dir: mac }
+          - { label: "macOS x64", os: macos-26-intel, target: x86_64-apple-darwin, name: macos-x64, dir: mac }
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -98,7 +97,7 @@ jobs:
         if: matrix.platform.name == 'linux-x64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libsecret-1-dev libdbus-1-dev libwayland-dev
+          sudo apt-get install -y --no-install-recommends $(cat linux/deps.txt)
 
       - name: Install Rust toolchain
         if: matrix.platform.name != 'linux-x86'
@@ -110,36 +109,12 @@ jobs:
         if: matrix.platform.name != 'linux-x86'
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: common
           key: ${{ matrix.platform.target }}-${{ matrix.profile }}
 
-      - name: Build binary
-        if: matrix.platform.name != 'linux-x86'
+      - name: Build and package
         shell: bash
-        run: |
-          flag=""; [ "$PROFILE" = release ] && flag="--release"
-          cargo build $flag --target "$TARGET"
-
-      - name: Build binary (32-bit Linux container)
-        if: matrix.platform.name == 'linux-x86'
-        run: |
-          flag=""; [ "$PROFILE" = release ] && flag="--release"
-          docker run --rm --security-opt seccomp=unconfined --platform linux/386 -v "$PWD":/src -w /src i386/rust:bookworm bash -c "
-            set -e
-            apt-get update -q
-            apt-get install -y -q --no-install-recommends pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libsecret-1-dev libdbus-1-dev libwayland-dev
-            cargo build $flag --target $TARGET"
-
-      - name: Package
-        shell: bash
-        run: |
-          suffix=""; [ "$PROFILE" = debug ] && suffix="-debug"
-          name="gitpush-studio-${{ matrix.platform.name }}$suffix"
-          out="target/$TARGET/$PROFILE"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z a "$name.zip" "./$out/gitpush-studio.exe"
-          else
-            tar -czf "$name.tar.gz" -C "$out" gitpush-studio
-          fi
+        run: bash "${{ matrix.platform.dir }}/build.sh" "$TARGET" "$PROFILE"
 
       - name: Upload built package
         uses: actions/upload-artifact@v7
@@ -163,7 +138,7 @@ jobs:
     needs: [prepare, build, android]
     # Publish whatever succeeded, even if a job got no runner (result 'cancelled').
     # The asset check below fails the job when nothing was built.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' && github.ref != 'refs/heads/android' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all release packages
