@@ -1,10 +1,11 @@
-name: Auto Build & Release (Windows, Linux, macOS)
+name: Auto Build & Release (Windows, Linux, macOS, Android)
 
 on:
   push:
     branches:
       - main
       - master
+      - android # build check only; no release from this branch
     tags:
       - "v*"
   workflow_dispatch:
@@ -67,106 +68,102 @@ jobs:
           echo "version=$NEXT_TAG" >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build (${{ matrix.label }})
+    name: Build (${{ matrix.platform.label }}, ${{ matrix.profile }})
     needs: prepare
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - label: Windows x64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin_name: gitpush-studio.exe
-            archive_name: gitpush-studio-windows-x64.zip
-          - label: Linux x64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            bin_name: gitpush-studio
-            archive_name: gitpush-studio-linux-x64.tar.gz
-          - label: macOS Apple Silicon (ARM64)
-            os: macos-15
-            target: aarch64-apple-darwin
-            bin_name: gitpush-studio
-            archive_name: gitpush-studio-macos-arm64.tar.gz
-          - label: macOS Intel (x64)
-            os: macos-26-intel
-            target: x86_64-apple-darwin
-            bin_name: gitpush-studio
-            archive_name: gitpush-studio-macos-x64.tar.gz
+        profile: [release, debug]
+        platform:
+          - { label: "Windows x64", os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
+          - { label: "Windows x86 (32-bit)", os: windows-latest, target: i686-pc-windows-msvc, name: windows-x86 }
+          - { label: "Linux x64", os: ubuntu-latest, target: x86_64-unknown-linux-gnu, name: linux-x64 }
+          - { label: "Linux x86 (32-bit)", os: ubuntu-latest, target: i686-unknown-linux-gnu, name: linux-x86 }
+          - { label: "macOS ARM64", os: macos-15, target: aarch64-apple-darwin, name: macos-arm64 }
+          - { label: "macOS x64", os: macos-26-intel, target: x86_64-apple-darwin, name: macos-x64 }
 
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       CARGO_TERM_COLOR: always
       RUST_BACKTRACE: "1"
+      TARGET: ${{ matrix.platform.target }}
+      PROFILE: ${{ matrix.profile }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
       - name: Install Linux system libraries
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.platform.name == 'linux-x64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libx11-dev \
-            libxcursor-dev \
-            libxrandr-dev \
-            libxi-dev \
-            libgl1-mesa-dev \
-            libfontconfig1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libxkbcommon-dev \
-            libgtk-3-dev \
-            libsecret-1-dev \
-            libdbus-1-dev \
-            libwayland-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libsecret-1-dev libdbus-1-dev libwayland-dev
 
       - name: Install Rust toolchain
+        if: matrix.platform.name != 'linux-x86'
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.platform.target }}
 
       - name: Cache Cargo dependencies
+        if: matrix.platform.name != 'linux-x86'
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.platform.target }}-${{ matrix.profile }}
 
-      - name: Build release binary
-        shell: bash
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package Windows executable
-        if: matrix.os == 'windows-latest'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/${{ matrix.bin_name }}"
-          Compress-Archive -Path "dist/${{ matrix.bin_name }}" -DestinationPath "${{ matrix.archive_name }}" -Force
-
-      - name: Package Linux / macOS binary
-        if: matrix.os != 'windows-latest'
+      - name: Build binary
+        if: matrix.platform.name != 'linux-x86'
         shell: bash
         run: |
-          chmod +x "target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
-          tar -czf "${{ matrix.archive_name }}" -C "target/${{ matrix.target }}/release" "${{ matrix.bin_name }}"
+          flag=""; [ "$PROFILE" = release ] && flag="--release"
+          cargo build $flag --target "$TARGET"
+
+      - name: Build binary (32-bit Linux container)
+        if: matrix.platform.name == 'linux-x86'
+        run: |
+          flag=""; [ "$PROFILE" = release ] && flag="--release"
+          docker run --rm --platform linux/386 -v "$PWD":/src -w /src i386/rust:bookworm bash -c "
+            set -e
+            apt-get update -q
+            apt-get install -y -q --no-install-recommends pkg-config libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libfontconfig1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libsecret-1-dev libdbus-1-dev libwayland-dev
+            cargo build $flag --target $TARGET"
+
+      - name: Package
+        shell: bash
+        run: |
+          suffix=""; [ "$PROFILE" = debug ] && suffix="-debug"
+          name="gitpush-studio-${{ matrix.platform.name }}$suffix"
+          out="target/$TARGET/$PROFILE"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$name.zip" "./$out/gitpush-studio.exe"
+          else
+            tar -czf "$name.tar.gz" -C "$out" gitpush-studio
+          fi
 
       - name: Upload built package
         uses: actions/upload-artifact@v7
         with:
-          name: release-${{ matrix.target }}
-          path: ${{ matrix.archive_name }}
+          name: release-${{ matrix.platform.name }}-${{ matrix.profile }}
+          path: |
+            gitpush-studio-*.zip
+            gitpush-studio-*.tar.gz
           if-no-files-found: error
+
+  android:
+    name: Android
+    needs: prepare
+    uses: ./.github/workflows/android.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
 
   release:
     name: Publish GitHub Release
-    needs: [prepare, build]
+    needs: [prepare, build, android]
     # Publish whatever succeeded, even if a job got no runner (result 'cancelled').
     # The asset check below fails the job when nothing was built.
-    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && github.ref != 'refs/heads/android' }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all release packages

@@ -12,7 +12,7 @@ data class FilePatch(
     val oldBlob: String?, val newBlob: String?, val binary: Boolean, val executable: Boolean,
 ) {
     val path get() = newPath ?: oldPath ?: "?"
-    val badge get() = when { oldPath == null -> "A"; newPath == null -> "D"; oldPath != newPath -> "R"; else -> "M" }
+    val badge get() = when { oldPath == null -> "A"; newPath == null -> "D"; oldPath.substringAfter('/') != newPath.substringAfter('/') -> "R"; else -> "M" }
     val additions get() = hunks.sumOf { h -> h.lines.count { it.startsWith("+") } }
     val deletions get() = hunks.sumOf { h -> h.lines.count { it.startsWith("-") } }
 }

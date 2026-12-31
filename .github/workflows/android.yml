@@ -1,8 +1,6 @@
 name: Android APK
 
 on:
-  push:
-    branches: [android]
   pull_request:
     paths: ["android/**"]
   workflow_call:
@@ -44,10 +42,16 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           v="${VERSION#v}"
-          gradle --no-daemon testReleaseUnitTest assembleRelease -PversionName="${v:-0.1.0}" -PversionCode="$GITHUB_RUN_NUMBER"
-          cp app/build/outputs/apk/release/app-release.apk ../gitpush-studio-android.apk
+          gradle --no-daemon testReleaseUnitTest assembleRelease assembleDebug -PversionName="${v:-0.1.0}" -PversionCode="$GITHUB_RUN_NUMBER"
+          mkdir -p ../apk
+          for type in release debug; do
+            suffix=""; [ "$type" = debug ] && suffix="-debug"
+            cp "app/build/outputs/apk/$type/app-armeabi-v7a-$type.apk" "../apk/gitpush-studio-android-arm32$suffix.apk"
+            cp "app/build/outputs/apk/$type/app-arm64-v8a-$type.apk" "../apk/gitpush-studio-android-arm64$suffix.apk"
+            cp "app/build/outputs/apk/$type/app-universal-$type.apk" "../apk/gitpush-studio-android-universal$suffix.apk"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: release-android
-          path: gitpush-studio-android.apk
+          path: apk/*.apk
           if-no-files-found: error

@@ -24,7 +24,16 @@ android {
             keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
         }
     }
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a") // 32-bit and 64-bit
+            isUniversalApk = true
+        }
+    }
     buildTypes {
+        debug { applicationIdSuffix = ".debug" } // installs next to the release app
         release {
             isMinifyEnabled = false // JGit relies on reflection
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
